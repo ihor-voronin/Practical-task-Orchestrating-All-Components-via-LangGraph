@@ -4,7 +4,8 @@ ENV PIP_NO_CACHE_DIR=1 \
     PYTHONUNBUFFERED=1 \
     PARKING_DATA_DIR=/app/data \
     PARKING_SQLITE_PATH=/app/var/parking.db \
-    PARKING_ADMIN_DB_PATH=/app/var/admin.db
+    PARKING_ADMIN_DB_PATH=/app/var/admin.db \
+    PARKING_RECORDS_FILE=/app/var/confirmed_reservations.txt
 
 WORKDIR /app
 
@@ -17,8 +18,8 @@ COPY data ./data
 RUN useradd --create-home bot && mkdir -p /app/var && chown -R bot /app
 USER bot
 
-# used by the admin-api command
-EXPOSE 8000
+# admin-api and records-server
+EXPOSE 8000 8001
 
 ENTRYPOINT ["parking-bot"]
 CMD ["chat"]

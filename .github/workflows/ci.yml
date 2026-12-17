@@ -103,3 +103,24 @@ jobs:
       - name: Admin service logs
         if: failure()
         run: docker logs admin
+      - name: Records server smoke test
+        run: |
+          key=ci-records-key-0123456789
+          # same restrictions as in docker-compose.yml
+          docker run -d --name records -p 8001:8001 -e PARKING_RECORDS_API_KEY=$key \
+            --read-only --cap-drop ALL --security-opt no-new-privileges -v records_data:/app/var \
+            parking-bot:ci records-server --host 0.0.0.0
+          for attempt in $(seq 1 30); do
+            curl -sf http://localhost:8001/health && break
+            sleep 1
+          done
+          call='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"record_reservation","arguments":{"name":"Olena Koval","car_number":"AA1234BB","period_start":"2030-05-06T10:00","period_end":"2030-05-06T18:00","approved_at":"2030-05-01T12:00"}}}'
+          post() { curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8001/mcp \
+            -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' "$@" -d "$call"; }
+          test "$(post)" = 401
+          test "$(post -H "Authorization: Bearer $key")" = 200
+          docker exec records cat /app/var/confirmed_reservations.txt | tee /dev/stderr \
+            | grep -q 'Olena Koval | AA1234BB | 2030-05-06 10:00 - 2030-05-06 18:00 | 2030-05-01 12:00'
+      - name: Records server logs
+        if: failure()
+        run: docker logs records

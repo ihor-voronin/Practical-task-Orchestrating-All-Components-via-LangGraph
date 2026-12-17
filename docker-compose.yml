@@ -1,6 +1,6 @@
 # Milvus standalone with embedded etcd and local storage, one container is enough here.
-# The chatbot and the admin service are optional:
-#   docker compose --profile bot up -d admin-api
+# The chatbot, the admin service and the records server are optional:
+#   docker compose --profile bot up -d admin-api records
 #   docker compose run --rm bot
 services:
   bot:
@@ -12,12 +12,15 @@ services:
       PARKING_VECTOR_BACKEND: milvus
       PARKING_MILVUS_URI: http://milvus:19530
       PARKING_ADMIN_API_URL: http://admin-api:8000
+      PARKING_RECORDS_MCP_URL: http://records:8001/mcp
     volumes:
       - bot_data:/app/var
     depends_on:
       milvus:
         condition: service_healthy
       admin-api:
+        condition: service_healthy
+      records:
         condition: service_healthy
     stdin_open: true
     tty: true
@@ -30,6 +33,8 @@ services:
     command: ["admin-api", "--host", "0.0.0.0"]
     environment:
       PARKING_ADMIN_API_KEY: ${PARKING_ADMIN_API_KEY:-}
+      # approval times in the car park's zone, not the container's UTC
+      PARKING_TIMEZONE: ${PARKING_TIMEZONE:-Europe/Kyiv}
     volumes:
       - admin_data:/app/var
     ports:
@@ -40,6 +45,35 @@ services:
         - python
         - -c
         - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  # MCP server that keeps the file of confirmed reservations
+  records:
+    build: .
+    image: parking-bot:local
+    profiles: ["bot"]
+    command: ["records-server", "--host", "0.0.0.0"]
+    # only its own key, not the whole .env
+    environment:
+      PARKING_RECORDS_API_KEY: ${PARKING_RECORDS_API_KEY:-}
+      PARKING_RECORDS_ALLOWED_HOSTS: records:8001,localhost:*,127.0.0.1:*
+    volumes:
+      - records_data:/app/var
+    ports:
+      - "127.0.0.1:8001:8001"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"
       interval: 10s
       timeout: 5s
       retries: 6
@@ -84,3 +118,4 @@ volumes:
   milvus_data:
   bot_data:
   admin_data:
+  records_data:
