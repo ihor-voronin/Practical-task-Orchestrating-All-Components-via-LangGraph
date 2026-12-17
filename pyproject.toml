@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "parking-bot"
-version = "0.3.0"
-description = "RAG chatbot for parking reservations with administrator approval and an MCP records server"
+version = "0.4.0"
+description = "Parking reservation chatbot: RAG, administrator approval and an MCP records server in one LangGraph pipeline"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

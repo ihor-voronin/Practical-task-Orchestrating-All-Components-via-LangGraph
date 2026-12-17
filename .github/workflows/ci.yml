@@ -40,6 +40,7 @@ jobs:
         run: pytest -q
 
   integration:
+    timeout-minutes: 20
     name: Milvus integration and evaluation smoke run
     runs-on: ubuntu-latest
     needs: test
@@ -68,6 +69,13 @@ jobs:
         with:
           name: evaluation-smoke
           path: evaluation-smoke.md
+      - name: Load test without a language model
+        run: parking-bot load-test --users 4 --requests 60 --clients 8 --output load-test-smoke.md
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: load-test-smoke
+          path: load-test-smoke.md
       - name: Milvus logs
         if: failure()
         run: docker compose logs --tail 200

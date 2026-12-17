@@ -1,6 +1,6 @@
 # Milvus standalone with embedded etcd and local storage, one container is enough here.
-# The chatbot, the admin service and the records server are optional:
-#   docker compose --profile bot up -d admin-api records
+# The chatbot, the admin service, the records server and the scheduled sync are optional:
+#   docker compose --profile bot up -d admin-api records sync
 #   docker compose run --rm bot
 services:
   bot:
@@ -24,6 +24,36 @@ services:
         condition: service_healthy
     stdin_open: true
     tty: true
+
+  # applies the administrator's answers and writes the file for customers who never come back
+  sync:
+    build: .
+    image: parking-bot:local
+    profiles: ["bot"]
+    env_file: .env
+    environment:
+      PARKING_ADMIN_API_URL: http://admin-api:8000
+      PARKING_RECORDS_MCP_URL: http://records:8001/mcp
+    entrypoint:
+      - sh
+      - -c
+      - "while true; do parking-bot sync-approvals; sleep ${PARKING_SYNC_SECONDS:-60} || sleep 60; done"
+    # the shell loop ignores SIGTERM as PID 1; without init, docker stop waits for the kill timeout
+    init: true
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    volumes:
+      - bot_data:/app/var
+    depends_on:
+      admin-api:
+        condition: service_healthy
+      records:
+        condition: service_healthy
+    restart: unless-stopped
 
   # where the administrator approves or refuses reservations
   admin-api:
