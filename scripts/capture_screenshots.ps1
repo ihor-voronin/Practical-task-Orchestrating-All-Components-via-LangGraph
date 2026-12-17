@@ -90,6 +90,7 @@ function Run-Commands($name, $lines, $commands, $wait) {
 }
 if (-not $Only -or $Only -eq "approval") {
   $env:PARKING_ADMIN_DB_PATH = "var\shots-admin.db"
+  $env:PARKING_RECORDS_CHANNEL = "off"  # these three show the approval only
   Remove-Item (Join-Path $root "var\shots-admin.db") -ErrorAction SilentlyContinue
   $api = Start-Process (Join-Path $root ".venv\Scripts\parking-bot.exe") -ArgumentList "admin-api --port 8010" -WorkingDirectory $root -WindowStyle Hidden -PassThru
   try {
@@ -114,5 +115,46 @@ if (-not $Only -or $Only -eq "approval") {
     Save-Shot $h "08-decision"
   } finally {
     Stop-Process -Id $api.Id -Force -ErrorAction SilentlyContinue
+  }
+}
+
+# records server (09-10): a booking is approved and lands in the file, then the server is
+# called by hand with and without the key. Run with -Only records on a fresh var\shots.db.
+if (-not $Only -or $Only -eq "records") {
+  $env:PARKING_ADMIN_DB_PATH = "var\shots-admin.db"
+  $env:PARKING_RECORDS_FILE = "var\shots-records.txt"
+  $env:PARKING_RECORDS_MCP_URL = "http://localhost:8011/mcp"
+  $env:PARKING_RECORDS_API_KEY = "screenshots-only-" + [guid]::NewGuid().ToString("N")
+  Remove-Item (Join-Path $root "var\shots-admin.db"), (Join-Path $root "var\shots-records.txt") -ErrorAction SilentlyContinue
+  $call = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"record_reservation","arguments":' +
+    '{"name":"Taras Melnyk","car_number":"KA5678CE","period_start":"2026-12-20T09:00","period_end":"2026-12-20T13:00","approved_at":"2026-12-17T16:05"}}}'
+  [IO.File]::WriteAllText((Join-Path $root "var\call.json"), $call)
+  $exe = Join-Path $root ".venv\Scripts\parking-bot.exe"
+  $api = Start-Process $exe -ArgumentList "admin-api --port 8010" -WorkingDirectory $root -WindowStyle Hidden -PassThru
+  $records = Start-Process $exe -ArgumentList "records-server --port 8011" -WorkingDirectory $root -WindowStyle Hidden -PassThru
+  try {
+    Start-Sleep -Seconds 8
+    $h = Open-Console "parking-bot booking" 40 "$bot chat"
+    Start-Sleep -Seconds 6
+    foreach ($m in @("I'd like to book a parking space", "Olena Koval, car AA 1234 BB", "tomorrow from 10:00 until 18:00", "yes")) {
+      Send-Line $h $m; Start-Sleep -Seconds 26
+    }
+    [W]::PostMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+    Run-Commands "09-records-server" 30 @(
+      "$bot admin list",
+      "$bot admin approve 1 -c `"Welcome`"",
+      "$bot sync-approvals",
+      "type var\shots-records.txt"
+    ) 12
+    $post = "curl -s -w `"  HTTP %{http_code}\n`" -X POST http://localhost:8011/mcp -H `"Content-Type: application/json`" -H `"Accept: application/json, text/event-stream`" -d @var\call.json"
+    Run-Commands "10-records-access" 30 @(
+      "type var\call.json",
+      $post,
+      "$post -H `"Authorization: Bearer %PARKING_RECORDS_API_KEY%`"",
+      "type var\shots-records.txt"
+    ) 5
+  } finally {
+    Stop-Process -Id $api.Id, $records.Id -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path $root "var\call.json") -ErrorAction SilentlyContinue
   }
 }
