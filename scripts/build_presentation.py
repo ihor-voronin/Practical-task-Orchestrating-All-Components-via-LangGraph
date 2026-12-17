@@ -337,6 +337,135 @@ def screenshot_slide(deck: Deck, title: str, subtitle: str, name: str, notes: li
     deck.bullets(slide, notes, Inches(9.2), Inches(1.8), Inches(3.7), Inches(5.2), size=15)
 
 
+def stage_three(deck: Deck) -> None:
+    slide = deck.slide("Stage 3: MCP server for confirmed reservations")
+    deck.table(
+        slide,
+        [
+            ["Task", "Solution"],
+            [
+                "MCP server that writes to a file (Python + FastAPI)",
+                "parking-bot records-server: FastAPI app with one MCP tool (official mcp SDK)",
+            ],
+            [
+                "Write the reservation once the administrator approves",
+                "The administrator agent calls the tool right after it stores the approval",
+            ],
+            [
+                "Name | Car Number | Reservation Period | Approval Time",
+                "Olena Koval | AA1234BB | 2026-12-18 10:00 - 2026-12-18 18:00 | 2026-12-17 14:42",
+            ],
+            ["Secure and reliable", "bearer key, narrow tool, checked values, retried writes"],
+            ["Extras", "tests for every new module, records server in Compose and CI"],
+        ],
+        MARGIN,
+        Inches(1.5),
+        WIDTH - 2 * MARGIN,
+        Inches(0.6),
+        15,
+        first_col=Inches(4.6),
+    )
+    deck.bullets(
+        slide,
+        [
+            "The agent calls the tool from code. The model could skip the call or change a "
+            "plate, so it is not asked to.",
+        ],
+        MARGIN,
+        Inches(5.9),
+        WIDTH - 2 * MARGIN,
+        Inches(1.0),
+        16,
+    )
+
+    slide = deck.slide("From approval to a line in the file")
+    deck.table(
+        slide,
+        [
+            ["Step", "Who", "What happens"],
+            ["1", "Administrator", "approves the request in the admin service"],
+            ["2", "Administrator agent", "stores confirmed and the approval time in parking.db"],
+            ["3", "Administrator agent", "calls record_reservation on the records server (MCP)"],
+            ["4", "Records server", "checks the key, the Host header, the size and the values"],
+            ["5", "Records server", "appends the line under a lock and fsyncs it"],
+            ["6", "Administrator agent", "marks the reservation as written (recorded_at)"],
+        ],
+        MARGIN,
+        Inches(1.5),
+        WIDTH - 2 * MARGIN,
+        Inches(0.55),
+        15,
+        first_col=Inches(1.0),
+    )
+    deck.bullets(
+        slide,
+        [
+            "No answer from the records server: the reservation stays confirmed and the next "
+            "sync repeats the write.",
+            "The same line is never written twice, so repeating is safe.",
+        ],
+        MARGIN,
+        Inches(5.6),
+        WIDTH - 2 * MARGIN,
+        Inches(1.3),
+        16,
+    )
+
+    slide = deck.slide("Access to the records server")
+    deck.table(
+        slide,
+        [
+            ["Risk", "What is done"],
+            ["A call without the key", "Authorization: Bearer key, compared in constant time, 401"],
+            [
+                "Guessing the key",
+                "at least 16 characters; after ten wrong keys an address gets 429",
+            ],
+            ["A stolen key", "the tool only appends: no reading, no path argument"],
+            [
+                "Forged entries through a name",
+                "| and control characters refused, line breaks turned into spaces",
+            ],
+            ["A web page calling localhost", "Host header allow-list of the SDK"],
+            ["Huge requests", "16 KB body limit"],
+            [
+                "A compromised container",
+                "non-root, read-only file system, no capabilities, port on 127.0.0.1",
+            ],
+        ],
+        MARGIN,
+        Inches(1.5),
+        WIDTH - 2 * MARGIN,
+        Inches(0.55),
+        15,
+        first_col=Inches(4.2),
+    )
+
+    # taken after the stage is finished; the deck builds without them
+    for name, title, subtitle, notes in [
+        (
+            "09-records-server.png",
+            "The approved reservation in the file",
+            "sync-approvals, then the file",
+            [
+                "The administrator approves, sync-approvals applies it.",
+                "The line has the name, the car, the period and the approval time.",
+            ],
+        ),
+        (
+            "10-records-access.png",
+            "Calling the server without the key",
+            "the same call with and without Authorization",
+            [
+                "Without the key the server answers 401 and writes nothing.",
+                "With the key the tool answers recorded.",
+            ],
+        ),
+    ]:
+        if (SHOTS / name).exists():
+            screenshot_slide(deck, title, subtitle, name, notes)
+
+
 def stage_two(deck: Deck, report: dict) -> None:
     slide = deck.slide("Stage 2: administrator in the loop")
     deck.table(
@@ -496,7 +625,7 @@ def build() -> Path:
     )
     deck.text(
         slide,
-        "Stage 2: human-in-the-loop agent (continues Stage 1: RAG system and chatbot)",
+        "Stage 3: MCP server for confirmed reservations (continues Stages 1 and 2)",
         MARGIN,
         Inches(3.4),
         Inches(12),
@@ -506,7 +635,7 @@ def build() -> Path:
     )
     deck.text(
         slide,
-        "LangChain · LangGraph · FastAPI · Milvus · SQLite · Presidio",
+        "LangChain · LangGraph · MCP · FastAPI · Milvus · SQLite · Presidio",
         MARGIN,
         Inches(4.3),
         Inches(12),
@@ -515,6 +644,7 @@ def build() -> Path:
         RGBColor(0xC9, 0xD6, 0xE3),
     )
 
+    stage_three(deck)
     stage_two(deck, report)
 
     # Stage 1 from here on
@@ -801,7 +931,9 @@ def build() -> Path:
             "Conversation memory lives in process memory and is lost on restart.",
             "Redaction uses an English NER model; Cyrillic names, addresses and salaries are missed.",
             "Evaluation sets are small and hand-written; guardrail and retrieval scores are in-sample.",
-            "Next: MCP server that records approved reservations, full LangGraph orchestration.",
+            "The records server has one key and plain HTTP; outside one machine it needs TLS.",
+            "The reservations file only grows; a later cancellation is not removed from it.",
+            "Next: full LangGraph orchestration of the three parts.",
         ],
         MARGIN,
         Inches(1.6),
@@ -815,7 +947,7 @@ def build() -> Path:
     props.author = props.last_modified_by = "Ihor Voronin"
     props.comments = ""
     props.created = props.modified = datetime.now()
-    deck.prs.core_properties.title = "Parking Reservation Chatbot - Stage 2"
+    deck.prs.core_properties.title = "Parking Reservation Chatbot - Stage 3"
     deck.prs.save(output)
     return output
 
