@@ -49,6 +49,11 @@ same two nodes also run without a customer, as a second small graph:
 administrator's answer or is confirmed but not yet in the file. Run it from a scheduler
 (the Compose file has a `sync` service for it).
 
+One session with `parking-bot chat -v`, which prints the nodes of every turn: the booking,
+the administrator's approval in between, the status question and the line in the file.
+
+![The pipeline in one session](docs/screenshots/11-pipeline.png)
+
 Under load (one machine, both services as threads of the test process, [full report](docs/load-test-report.md)):
 
 | Component | What was done | Result |
@@ -258,7 +263,7 @@ bot waits for the records container.
 parking-bot admin-api       # terminal 1: the service the administrator works with (port 8000)
 parking-bot records-server  # terminal 2: MCP server that writes the reservations file (port 8001)
 parking-bot chat            # terminal 3: talk to the bot
-parking-bot chat -v         # also show intent, retrieved chunks, redactions and latency
+parking-bot chat -v         # also show intent, chunks, redactions, latency and the graph nodes
 
 # the administrator, in another terminal
 parking-bot admin list                         # requests waiting for a decision

@@ -158,3 +158,39 @@ if (-not $Only -or $Only -eq "records") {
     Remove-Item (Join-Path $root "var\call.json") -ErrorAction SilentlyContinue
   }
 }
+
+# the whole pipeline (11) and the load test (12). Run with -Only pipeline; the section
+# makes its own var\shots.db. The administrator approves from this script while the chat
+# window stays open, so one window shows the booking, the decision and the file.
+if (-not $Only -or $Only -eq "pipeline") {
+  $env:PARKING_SQLITE_PATH = "var\shots.db"
+  $env:PARKING_ADMIN_DB_PATH = "var\shots-admin.db"
+  $env:PARKING_ADMIN_API_URL = "http://localhost:8010"
+  $env:PARKING_RECORDS_FILE = "var\shots-records.txt"
+  $env:PARKING_RECORDS_MCP_URL = "http://localhost:8011/mcp"
+  $env:PARKING_RECORDS_API_KEY = "screenshots-only-" + [guid]::NewGuid().ToString("N")
+  foreach ($f in "shots.db", "shots-admin.db", "shots-records.txt") {
+    Remove-Item (Join-Path $root "var\$f") -ErrorAction SilentlyContinue
+  }
+  $exe = Join-Path $root ".venv\Scripts\parking-bot.exe"
+  Start-Process $exe -ArgumentList "init-db" -WorkingDirectory $root -WindowStyle Hidden -Wait
+  $api = Start-Process $exe -ArgumentList "admin-api --port 8010" -WorkingDirectory $root -WindowStyle Hidden -PassThru
+  $records = Start-Process $exe -ArgumentList "records-server --port 8011" -WorkingDirectory $root -WindowStyle Hidden -PassThru
+  try {
+    Start-Sleep -Seconds 8
+    $h = Open-Console "parking-bot 11-pipeline" 44 "$bot chat -v"
+    Start-Sleep -Seconds 8
+    Send-Line $h "I'd like to book a space: Olena Koval, car AA 1234 BB, tomorrow from 10:00 until 18:00"
+    Start-Sleep -Seconds 30
+    Send-Line $h "yes"; Start-Sleep -Seconds 26
+    Start-Process $exe -ArgumentList "admin approve 1 -c Welcome" -WorkingDirectory $root -WindowStyle Hidden -Wait
+    Send-Line $h "Is my reservation confirmed?"; Start-Sleep -Seconds 20
+    Send-Line $h "exit"; Start-Sleep -Seconds 3
+    Send-Line $h "type var\shots-records.txt"; Start-Sleep -Seconds 3
+    Save-Shot $h "11-pipeline"
+  } finally {
+    Stop-Process -Id $api.Id, $records.Id -Force -ErrorAction SilentlyContinue
+  }
+  $h = Open-Console "parking-bot 12-load-test" 22 "$bot load-test -o var\load-test.md"
+  Start-Sleep -Seconds 60; Save-Shot $h "12-load-test"
+}
