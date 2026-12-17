@@ -53,7 +53,7 @@
 
   <text class="step" x="20" y="200">3</text>
   <line class="msg" x1="365" y1="196" x2="631" y2="196"/>
-  <text class="lbl" x="380" y="188">escalate: submit(reservation)</text>
+  <text class="lbl" x="380" y="188">submit(reservation)</text>
 
   <text class="step" x="20" y="240">4</text>
   <line class="msg" x1="635" y1="236" x2="861" y2="236"/>
@@ -85,5 +85,5 @@
   <line class="back" x1="635" y1="504" x2="369" y2="504"/>
   <text class="lbl" x="380" y="496">reservation: confirmed / rejected</text>
   <line class="back" x1="365" y1="528" x2="119" y2="528"/>
-  <text class="lbl" x="130" y="520">answer, through the output guard</text>
+  <text class="lbl" x="130" y="520">answer, personal data masked</text>
 </svg>

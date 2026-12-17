@@ -24,8 +24,8 @@
   <text class="sub" x="115" y="62">human, admin service</text>
 
   <rect class="agent" x="270" y="20" width="200" height="54" rx="8"/>
-  <text class="title" x="370" y="43">Administrator agent</text>
-  <text class="sub" x="370" y="62">agent 2, MCP client</text>
+  <text class="title" x="370" y="43">Chatbot graph</text>
+  <text class="sub" x="370" y="62">approval and recording nodes</text>
 
   <rect class="agent" x="545" y="20" width="150" height="54" rx="8"/>
   <text class="title" x="620" y="43">parking.db</text>

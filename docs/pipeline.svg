@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 500" font-family="Segoe UI, Arial, sans-serif" font-size="14">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#44546a"/>
+    </marker>
+    <style>
+      .frame { fill: #f7f9fc; stroke: #9db4cc; stroke-width: 1.2; stroke-dasharray: 6 4; }
+      .node { fill: #eaf1fb; stroke: #1f4e79; stroke-width: 1.6; }
+      .ext { fill: #fff8e1; stroke: #b26a00; stroke-width: 1.6; }
+      .file { fill: #edf7ed; stroke: #2e7d32; stroke-width: 1.6; }
+      .person { fill: #ffffff; stroke: #1f4e79; stroke-width: 1.6; }
+      .flow { stroke: #44546a; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+      .skip { stroke: #44546a; stroke-width: 1.4; fill: none; marker-end: url(#arrow); stroke-dasharray: 6 4; }
+      .call { stroke: #b26a00; stroke-width: 1.4; fill: none; marker-end: url(#arrow); }
+      .title { font-weight: 600; text-anchor: middle; }
+      .mono { font-family: Consolas, monospace; font-size: 14px; font-weight: 600; text-anchor: middle; fill: #1b2a3a; }
+      .sub { font-size: 12px; fill: #44546a; text-anchor: middle; }
+      .lbl { font-size: 12px; fill: #44546a; }
+      .cap { font-size: 13px; fill: #6b7a8c; }
+    </style>
+  </defs>
+
+  <rect class="frame" x="170" y="60" width="900" height="215" rx="10"/>
+  <text class="cap" x="186" y="82">LangGraph: one chat turn</text>
+
+  <rect class="person" x="20" y="130" width="120" height="60" rx="8"/>
+  <text class="title" x="80" y="156">Customer</text>
+  <text class="sub" x="80" y="175">chat</text>
+
+  <rect class="node" x="195" y="105" width="210" height="110" rx="8"/>
+  <text class="mono" x="300" y="130">user_interaction</text>
+  <text class="sub" x="300" y="152">input guard, router</text>
+  <text class="sub" x="300" y="170">questions (RAG + SQL tools)</text>
+  <text class="sub" x="300" y="188">reservation form, status</text>
+
+  <rect class="node" x="455" y="105" width="210" height="110" rx="8"/>
+  <text class="mono" x="560" y="130">administrator_approval</text>
+  <text class="sub" x="560" y="152">hands a new reservation over</text>
+  <text class="sub" x="560" y="170">reads the answer, stores</text>
+  <text class="sub" x="560" y="188">confirmed / rejected</text>
+
+  <rect class="node" x="715" y="105" width="170" height="110" rx="8"/>
+  <text class="mono" x="800" y="130">data_recording</text>
+  <text class="sub" x="800" y="152">calls the MCP tool for</text>
+  <text class="sub" x="800" y="170">every confirmed one</text>
+  <text class="sub" x="800" y="188">not in the file yet</text>
+
+  <rect class="node" x="935" y="105" width="115" height="110" rx="8"/>
+  <text class="mono" x="992" y="130">respond</text>
+  <text class="sub" x="992" y="152">adds the news,</text>
+  <text class="sub" x="992" y="170">masks personal</text>
+  <text class="sub" x="992" y="188">data</text>
+
+  <path class="flow" d="M140,160 H193"/>
+  <path class="flow" d="M405,160 H453"/>
+  <path class="flow" d="M665,160 H713"/>
+  <path class="flow" d="M885,160 H933"/>
+
+  <!-- shortcuts -->
+  <path class="skip" d="M300,215 V262 H970 V217"/>
+  <text class="lbl" x="560" y="257">blocked message: straight to the reply</text>
+  <path class="skip" d="M620,215 V236 H950 V217"/>
+  <text class="lbl" x="640" y="231">nothing to write</text>
+
+  <!-- reply back to the customer -->
+  <path class="flow" d="M992,105 V30 H80 V128"/>
+  <text class="lbl" x="470" y="24">reply</text>
+
+  <!-- outside world -->
+  <rect class="ext" x="455" y="330" width="210" height="60" rx="8"/>
+  <text class="title" x="560" y="356">Admin service</text>
+  <text class="sub" x="560" y="375">FastAPI, REST, admin.db</text>
+  <path class="call" d="M530,215 V328"/>
+  <path class="call" d="M590,328 V217"/>
+  <text class="lbl" x="444" y="300">request</text>
+  <text class="lbl" x="598" y="300">answer</text>
+
+  <rect class="person" x="455" y="425" width="210" height="50" rx="8"/>
+  <text class="title" x="560" y="455">Administrator (human)</text>
+  <path class="call" d="M560,423 V392"/>
+
+  <rect class="ext" x="715" y="330" width="170" height="60" rx="8"/>
+  <text class="title" x="800" y="356">MCP records server</text>
+  <text class="sub" x="800" y="375">FastAPI, bearer key</text>
+  <path class="call" d="M800,215 V328"/>
+  <text class="lbl" x="808" y="300">record_reservation</text>
+
+  <rect class="file" x="715" y="425" width="170" height="50" rx="8"/>
+  <text class="title" x="800" y="446">reservations file</text>
+  <text class="sub" x="800" y="464">Name | Car | Period | Approved</text>
+  <path class="call" d="M800,390 V423"/>
+
+  <!-- scheduled run -->
+  <rect class="person" x="195" y="330" width="210" height="60" rx="8"/>
+  <text class="title" x="300" y="356">sync-approvals</text>
+  <text class="sub" x="300" y="375">scheduled run, no customer</text>
+  <path class="skip" d="M405,345 H430 V200 H453"/>
+  <text class="lbl" x="200" y="412">runs administrator_approval and</text>
+  <text class="lbl" x="200" y="428">data_recording for everything that waits</text>
+</svg>
