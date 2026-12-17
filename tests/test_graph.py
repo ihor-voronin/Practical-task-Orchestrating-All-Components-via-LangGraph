@@ -8,7 +8,7 @@ from conftest import verdict
 from parking_bot.approval import AdminAgent
 from parking_bot.approval.infrastructure import RestAdminChannel
 from parking_bot.chatbot import ChatBot
-from parking_bot.graph import build_graph
+from parking_bot.graph import build_graph, build_user_interaction
 from parking_bot.graph.nodes import (
     ADMIN_UNREACHABLE,
     ESCALATED,
@@ -18,7 +18,8 @@ from parking_bot.graph.nodes import (
     OFF_TOPIC,
     STATUS_HELP,
     STATUS_NOT_FOUND,
-    make_nodes,
+    make_chat_nodes,
+    make_respond,
 )
 from parking_bot.guardrails import REFUSAL_MESSAGE
 from parking_bot.reservation import ReservationExtraction
@@ -40,15 +41,13 @@ def bot(deps) -> ChatBot:
 def test_graph_has_expected_nodes(bot):
     nodes = set(bot.graph.get_graph().nodes)
 
-    assert {
-        "input_guard",
-        "router",
-        "info",
-        "reservation",
-        "smalltalk",
-        "off_topic",
-        "output_guard",
-    } <= nodes
+    assert {"user_interaction", "administrator_approval", "data_recording", "respond"} <= nodes
+
+
+def test_user_interaction_is_a_graph_of_its_own(deps):
+    nodes = set(build_user_interaction(deps).get_graph().nodes)
+
+    assert {"input_guard", "router", "info", "reservation", "status"} <= nodes
 
 
 def test_info_question_is_answered_from_public_documents(bot, assistant):
@@ -222,11 +221,10 @@ def test_own_details_stay_visible_after_the_reservation_is_submitted(bot, assist
     assert turn.answer == "Your reservation is under Olena Koval, car AA1234BB."
 
 
-def test_output_guard_appends_assistant_message(deps):
-    nodes = make_nodes(deps)
+def test_respond_appends_assistant_message(deps):
     state = {"messages": [HumanMessage("hi")], "answer": "Hello!", "allow": []}
 
-    update = nodes["output_guard"](state)
+    update = make_respond(deps)(state)
 
     assert update["answer"] == "Hello!"
     assert isinstance(update["messages"][0], AIMessage)
@@ -234,7 +232,7 @@ def test_output_guard_appends_assistant_message(deps):
 
 
 def test_input_guard_resets_turn_fields(deps):
-    nodes = make_nodes(deps)
+    nodes = make_chat_nodes(deps)
 
     update = nodes["input_guard"]({"messages": [HumanMessage("What are the prices?")]})
 
@@ -306,7 +304,7 @@ def test_same_car_and_period_is_not_booked_twice(bot, assistant):
 
 
 def test_cancelling_a_submitted_reservation_does_not_start_a_new_one(deps):
-    nodes = make_nodes(deps)
+    nodes = make_chat_nodes(deps)
 
     update = nodes["reservation"]({"messages": [HumanMessage("Cancel my reservation no. 5")]})
 
@@ -328,8 +326,14 @@ def _book(bot, assistant, admin_model, thread="t") -> int:
     return bot.ask("yes", thread).reservation_id
 
 
-def test_hitl_graph_has_the_approval_nodes(hitl_bot):
-    assert {"escalate", "status", "approval_updates"} <= set(hitl_bot.graph.get_graph().nodes)
+def test_status_node_only_names_the_reservations(deps, reservation):
+    nodes = make_chat_nodes(deps)
+
+    update = nodes["status"](
+        {"messages": [HumanMessage("status of my reservation")], "submitted": [reservation.id]}
+    )
+
+    assert update == {"status_ids": [reservation.id]}
 
 
 def test_confirmed_details_are_sent_to_the_administrator(

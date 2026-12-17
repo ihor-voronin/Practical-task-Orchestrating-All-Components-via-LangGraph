@@ -23,7 +23,7 @@ from parking_bot.db import ParkingRepository, connect, init_db
 from parking_bot.graph import Dependencies
 from parking_bot.guardrails import PiiRedactor
 from parking_bot.rag import build_knowledge_base, ingest
-from parking_bot.records import RecordsUnavailableError, ReservationRecord
+from parking_bot.records import RecordsUnavailableError, ReservationRecord, ReservationRecorder
 from parking_bot.reservation import ReservationExtraction
 
 NOW = datetime(2030, 5, 1, 12, 0)  # a Wednesday
@@ -222,8 +222,13 @@ def records() -> FakeRecords:
 
 
 @pytest.fixture
-def admin_agent(admin_model, channel, repo, records) -> AdminAgent:
-    return AdminAgent(admin_model, channel, repo, lambda: NOW, records)
+def recorder(repo, records) -> ReservationRecorder:
+    return ReservationRecorder(repo, records, lambda: NOW)
+
+
+@pytest.fixture
+def admin_agent(admin_model, channel, repo) -> AdminAgent:
+    return AdminAgent(admin_model, channel, repo, lambda: NOW)
 
 
 @pytest.fixture

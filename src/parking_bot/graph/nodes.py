@@ -9,13 +9,13 @@ import logging
 import re
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
 
 from langchain_core.messages import AIMessage, AnyMessage, RemoveMessage
 
-from parking_bot.approval import AdminAgent, ApprovalOutcome, ChannelError
+from parking_bot.approval import AdminAgent, ChannelError
 from parking_bot.assistant import Assistant
 from parking_bot.db import (
     DuplicateReservationError,
@@ -26,6 +26,7 @@ from parking_bot.db import (
 from parking_bot.graph.state import ChatState
 from parking_bot.guardrails import REFUSAL_MESSAGE, PiiRedactor, check_input
 from parking_bot.rag import KnowledgeBase
+from parking_bot.records import ReservationRecorder
 from parking_bot.reservation import (
     ReservationDraft,
     apply_extraction,
@@ -115,6 +116,8 @@ class Dependencies:
     max_reservation_days: int = 30
     # admin agent, None when PARKING_ADMIN_CHANNEL=off
     admin_agent: AdminAgent | None = None
+    # writes confirmed reservations to the file, None when PARKING_RECORDS_CHANNEL=off
+    recorder: ReservationRecorder | None = None
 
 
 def _last_user_message(state: ChatState) -> str:
@@ -173,7 +176,16 @@ def find_reservation_in_message(message: str, repository: ParkingRepository) -> 
     return None
 
 
-def make_nodes(deps: Dependencies) -> dict[str, Callable[[ChatState], dict[str, Any]]]:
+def _resume_note(state: ChatState) -> str:
+    draft = _draft(state)
+    if state.get("stage", "idle") == "collecting" and (pending := next_question(draft)):
+        return f"\n\nBack to your reservation: {pending}"
+    if state.get("stage") == "confirming":
+        return "\n\nYour reservation is still waiting for your confirmation (yes / no)."
+    return ""
+
+
+def make_chat_nodes(deps: Dependencies) -> dict[str, Callable[[ChatState], dict[str, Any]]]:
     def input_guard(state: ChatState) -> dict[str, Any]:
         verdict = check_input(_last_user_message(state))
         update: dict[str, Any] = {
@@ -185,12 +197,17 @@ def make_nodes(deps: Dependencies) -> dict[str, Callable[[ChatState], dict[str, 
             "retrieved": [],
             "redactions": [],
             "reservation_id": None,
+            "status_ids": [],
+            "escalation": None,
+            "decided": [],
+            "admin_reachable": True,
+            "to_record": [],
+            "recorded": [],
+            "not_recorded": [],
         }
         if not verdict.allowed:
             logger.info("Input blocked: %s", verdict.category)
             update["answer"] = REFUSAL_MESSAGE
-            # keep the blocked text out of the history, later turns would send it to the model
-            update["messages"] = [RemoveMessage(id=state["messages"][-1].id)]
         return update
 
     def router(state: ChatState) -> dict[str, Any]:
@@ -202,14 +219,6 @@ def make_nodes(deps: Dependencies) -> dict[str, Callable[[ChatState], dict[str, 
         if active and intent not in ("info", "status"):
             intent = "reservation"
         return {"intent": intent}
-
-    def _resume_note(state: ChatState) -> str:
-        draft = _draft(state)
-        if state.get("stage", "idle") == "collecting" and (pending := next_question(draft)):
-            return f"\n\nBack to your reservation: {pending}"
-        if state.get("stage") == "confirming":
-            return "\n\nYour reservation is still waiting for your confirmation (yes / no)."
-        return ""
 
     def info(state: ChatState) -> dict[str, Any]:
         question = _last_user_message(state)
@@ -339,37 +348,8 @@ def make_nodes(deps: Dependencies) -> dict[str, Callable[[ChatState], dict[str, 
         parts.append(next_question(updated))
         return reply(" ".join(parts), "collecting", updated)
 
-    def escalate(state: ChatState) -> dict[str, Any]:
-        reservation_id = state["reservation_id"]
-        reservation = deps.repository.get_reservation(reservation_id)
-        try:
-            deps.admin_agent.submit(reservation)
-            note = ESCALATED
-        except ChannelError as error:
-            # the reservation is stored, sync retries the hand-over later
-            logger.warning("Reservation %s not escalated: %s", reservation_id, error)
-            note = ESCALATION_DELAYED
-        except Exception:
-            # it is already stored, the user must still get the number
-            logger.exception("Reservation %s not escalated", reservation_id)
-            note = ESCALATION_DELAYED
-        return {
-            "answer": f"{state['answer']} {note}",
-            "awaiting": [*state.get("awaiting", []), reservation_id],
-        }
-
-    def _sync(reservation_id: int) -> tuple[ApprovalOutcome | None, bool]:
-        """Ask the administrator agent for news. Second value: was it reachable."""
-        if deps.admin_agent is None:
-            return None, True
-        try:
-            return deps.admin_agent.sync(reservation_id), True
-        except ChannelError as error:
-            logger.warning("Reservation %s not synced: %s", reservation_id, error)
-            return None, False
-
     def status(state: ChatState) -> dict[str, Any]:
-        """Status of the user's reservations."""
+        """Work out which reservations the user asks about."""
         message = _last_user_message(state)
         ids = list(state.get("submitted", []))
         looked_up = find_reservation_in_message(message, deps.repository)
@@ -385,49 +365,8 @@ def make_nodes(deps: Dependencies) -> dict[str, Callable[[ChatState], dict[str, 
                 # the hint shows a sample plate
                 "allow": [EXAMPLE_CAR_NUMBER, *_draft(state).own_values()],
             }
-
-        lines = []
-        allow = list(state.get("own_values", []))
-        reachable = True
-        for reservation_id in ids:
-            _, ok = _sync(reservation_id)
-            reachable = reachable and ok
-            reservation = deps.repository.get_reservation(reservation_id)
-            lines.append(describe_status(reservation))
-            allow += _own_values(reservation)
-        if not reachable:
-            lines.append(ADMIN_UNREACHABLE)
-        # the ones not shown here are left for approval_updates
-        still_waiting = [
-            rid
-            for rid in state.get("awaiting", [])
-            if rid not in ids or deps.repository.get_reservation(rid).status == "pending"
-        ]
-        return {
-            "answer": "\n".join(lines) + _resume_note(state),
-            "allow": allow,
-            "awaiting": still_waiting,
-        }
-
-    def approval_updates(state: ChatState) -> dict[str, Any]:
-        """Tell the user about decisions that arrived since the last turn."""
-        waiting = list(state.get("awaiting", []))
-        if deps.admin_agent is None or not waiting:
-            return {}
-        news, still_waiting = [], []
-        for reservation_id in waiting:
-            outcome, _ = _sync(reservation_id)
-            if outcome is None or outcome.status in ("pending", "not_sent"):
-                still_waiting.append(reservation_id)
-                continue
-            news.append(describe_status(deps.repository.get_reservation(reservation_id)))
-        if not news:
-            return {}
-        return {
-            "answer": state.get("answer", "") + "\n\nUpdate: " + "\n".join(news),
-            "awaiting": still_waiting,
-            "allow": [*state.get("allow", []), *state.get("own_values", [])],
-        }
+        # the answer is written by respond, after the administrator was asked for news
+        return {"status_ids": ids}
 
     def smalltalk(state: ChatState) -> dict[str, Any]:
         return {"answer": GREETING}
@@ -435,24 +374,155 @@ def make_nodes(deps: Dependencies) -> dict[str, Callable[[ChatState], dict[str, 
     def off_topic(state: ChatState) -> dict[str, Any]:
         return {"answer": OFF_TOPIC}
 
-    def output_guard(state: ChatState) -> dict[str, Any]:
-        result = deps.redactor.redact(state.get("answer", ""), allow=state.get("allow", []))
-        if result.redacted:
-            logger.warning("Output redacted: %s", ", ".join(result.entities))
-        update: dict[str, Any] = {"answer": result.text, "redactions": result.entities}
-        if not state.get("blocked"):
-            update["messages"] = [AIMessage(result.text)]
-        return update
-
     return {
         "input_guard": input_guard,
         "router": router,
         "info": info,
         "reservation": reservation,
-        "escalate": escalate,
         "status": status,
-        "approval_updates": approval_updates,
         "smalltalk": smalltalk,
         "off_topic": off_topic,
-        "output_guard": output_guard,
     }
+
+
+def make_pipeline_nodes(
+    admin_agent: AdminAgent | None,
+    recorder: ReservationRecorder | None,
+    repository: ParkingRepository,
+) -> dict[str, Callable[[ChatState], dict[str, Any]]]:
+    """The two steps after the conversation: the administrator, then the file."""
+
+    def _unrecorded(reservation_ids: list[int]) -> list[int]:
+        if recorder is None:
+            return []
+        found = []
+        for reservation_id in reservation_ids:
+            reservation = repository.get_reservation(reservation_id)
+            if reservation and reservation.status == "confirmed" and not reservation.recorded_at:
+                found.append(reservation_id)
+        return found
+
+    def _is_recorded(reservation_id: int) -> bool:
+        reservation = repository.get_reservation(reservation_id)
+        return bool(reservation and reservation.recorded_at)
+
+    def sync_approvals(state: ChatState) -> dict[str, Any]:
+        """The same step without a customer: every reservation that waits."""
+        if admin_agent is None:
+            return {}
+        outcomes = [asdict(outcome) for outcome in admin_agent.sync_all()]
+        # also the ones a previous run could not write
+        waiting = [r.id for r in repository.list_unrecorded()] if recorder else []
+        return {"outcomes": outcomes, "to_record": waiting}
+
+    def administrator_approval(state: ChatState) -> dict[str, Any]:
+        if admin_agent is None:
+            return {}
+        awaiting = list(state.get("awaiting", []))
+        if new_id := state.get("reservation_id"):
+            # stored in this turn, hand it over
+            try:
+                admin_agent.submit(repository.get_reservation(new_id))
+                escalation = "sent"
+            except ChannelError as error:
+                # the reservation is stored, a later turn sends it again
+                logger.warning("Reservation %s not escalated: %s", new_id, error)
+                escalation = "delayed"
+            except Exception:
+                # it is already stored, the user must still get the number
+                logger.exception("Reservation %s not escalated", new_id)
+                escalation = "delayed"
+            return {"escalation": escalation, "awaiting": [*awaiting, new_id]}
+
+        decided, reachable = [], True
+        # the ones asked about first, then everything else this chat waits for
+        for reservation_id in dict.fromkeys([*state.get("status_ids", []), *awaiting]):
+            try:
+                outcome = admin_agent.sync(reservation_id)
+            except ChannelError as error:
+                logger.warning("Reservation %s not synced: %s", reservation_id, error)
+                reachable = False
+                continue
+            except Exception:
+                # one bad answer must not cost the customer the whole turn
+                logger.exception("Reservation %s not synced", reservation_id)
+                reachable = False
+                continue
+            if outcome and outcome.status not in ("pending", "not_sent"):
+                decided.append(reservation_id)
+        return {
+            "decided": decided,
+            "admin_reachable": reachable,
+            "to_record": _unrecorded(decided),
+        }
+
+    def data_recording(state: ChatState) -> dict[str, Any]:
+        if recorder is None:
+            return {}
+        waiting = list(state.get("to_record", []))
+        try:
+            results = recorder.record_all(waiting)
+        except Exception:
+            # the approval is stored and the customer must hear about it; the write is
+            # repeated on the next status question or sync
+            logger.exception("Could not write reservations %s", waiting)
+            # some of them may have been written before it broke
+            results = {rid: _is_recorded(rid) for rid in waiting}
+        return {
+            "recorded": [rid for rid, written in results.items() if written],
+            "not_recorded": [rid for rid, written in results.items() if not written],
+        }
+
+    return {
+        "administrator_approval": administrator_approval,
+        "sync_approvals": sync_approvals,
+        "data_recording": data_recording,
+    }
+
+
+def make_respond(deps: Dependencies) -> Callable[[ChatState], dict[str, Any]]:
+    """Last node of a chat turn: adds the news from the administrator, masks, stores."""
+
+    def news(reservation_ids: list[int]) -> str:
+        lines = [describe_status(deps.repository.get_reservation(rid)) for rid in reservation_ids]
+        return "\n\nUpdate: " + "\n".join(lines) if lines else ""
+
+    def respond(state: ChatState) -> dict[str, Any]:
+        answer = state.get("answer", "")
+        allow = list(state.get("allow", []))
+        if state.get("blocked"):
+            pass
+        elif ids := state.get("status_ids"):
+            lines, waiting = [], False
+            allow += state.get("own_values", [])
+            for reservation_id in ids:
+                reservation = deps.repository.get_reservation(reservation_id)
+                lines.append(describe_status(reservation))
+                allow += _own_values(reservation)
+                waiting = waiting or reservation.status == "pending"
+            if waiting and not state.get("admin_reachable", True):
+                # a final answer cannot be outdated, only a pending one
+                lines.append(ADMIN_UNREACHABLE)
+            others = [rid for rid in state.get("decided", []) if rid not in ids]
+            answer = "\n".join(lines) + news(others) + _resume_note(state)
+        elif escalation := state.get("escalation"):
+            answer = f"{answer} {ESCALATED if escalation == 'sent' else ESCALATION_DELAYED}"
+        elif decided := state.get("decided"):
+            answer += news(decided)
+            allow += state.get("own_values", [])
+
+        result = deps.redactor.redact(answer, allow=allow)
+        if result.redacted:
+            logger.warning("Output redacted: %s", ", ".join(result.entities))
+        update: dict[str, Any] = {"answer": result.text, "redactions": result.entities}
+        if state.get("blocked"):
+            # keep the blocked text out of the history, later turns would send it to the model
+            update["messages"] = [RemoveMessage(id=state["messages"][-1].id)]
+        else:
+            update["messages"] = [AIMessage(result.text)]
+        if decided := state.get("decided"):
+            # dropped only now, together with the reply that tells the customer
+            update["awaiting"] = [rid for rid in state.get("awaiting", []) if rid not in decided]
+        return update
+
+    return respond

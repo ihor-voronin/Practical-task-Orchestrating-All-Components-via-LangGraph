@@ -15,10 +15,11 @@ from parking_bot.approval.infrastructure import RestAdminChannel
 from parking_bot.assistant import LLMAssistant, build_chat_model
 from parking_bot.config import Settings
 from parking_bot.db import ParkingRepository, connect, init_db
-from parking_bot.graph import Dependencies, build_graph
+from parking_bot.graph import Dependencies, build_graph, build_sync_graph
 from parking_bot.graph.nodes import TECHNICAL_ERROR
 from parking_bot.guardrails import PiiRedactor
 from parking_bot.rag import KnowledgeBase, build_embeddings, build_knowledge_base, ingest
+from parking_bot.records import ReservationRecorder
 from parking_bot.records.mcp_client import McpRecordsClient
 from parking_bot.tools import build_sql_tools
 
@@ -91,20 +92,25 @@ def build_admin_agent(settings: Settings, chat_model, repository, clock) -> Admi
             "or set PARKING_ADMIN_CHANNEL=off to run without the administrator."
         )
     channel = RestAdminChannel(settings.admin_api_url, settings.admin_api_key)
-    records = None
-    if settings.records_channel == "mcp":
-        if not settings.records_api_key:
-            raise RuntimeError(
-                "PARKING_RECORDS_API_KEY is not set. Add it to the .env file "
-                "or set PARKING_RECORDS_CHANNEL=off to keep reservations in the database only."
-            )
-        if settings.records_api_key == settings.admin_api_key:
-            raise RuntimeError(
-                "PARKING_RECORDS_API_KEY must differ from PARKING_ADMIN_API_KEY: "
-                "the administrator's key should not open the reservations file."
-            )
-        records = McpRecordsClient(settings.records_mcp_url, settings.records_api_key)
-    return AdminAgent(chat_model, channel, repository, clock, records)
+    return AdminAgent(chat_model, channel, repository, clock)
+
+
+def build_recorder(settings: Settings, repository, clock) -> ReservationRecorder | None:
+    # nothing gets confirmed without the administrator, so there is nothing to write
+    if settings.records_channel == "off" or settings.admin_channel == "off":
+        return None
+    if not settings.records_api_key:
+        raise RuntimeError(
+            "PARKING_RECORDS_API_KEY is not set. Add it to the .env file "
+            "or set PARKING_RECORDS_CHANNEL=off to keep reservations in the database only."
+        )
+    if settings.records_api_key == settings.admin_api_key:
+        raise RuntimeError(
+            "PARKING_RECORDS_API_KEY must differ from PARKING_ADMIN_API_KEY: "
+            "the administrator's key should not open the reservations file."
+        )
+    client = McpRecordsClient(settings.records_mcp_url, settings.records_api_key)
+    return ReservationRecorder(repository, client, clock)
 
 
 def build_dependencies(
@@ -117,6 +123,17 @@ def build_dependencies(
     connection = connect(settings.sqlite_path)
     init_db(connection)
     repository = ParkingRepository(connection)
+    try:
+        return _dependencies(settings, repository, knowledge_base)
+    except BaseException:
+        # nobody else holds the connection yet
+        connection.close()
+        raise
+
+
+def _dependencies(
+    settings: Settings, repository: ParkingRepository, knowledge_base: KnowledgeBase | None
+) -> Dependencies:
     clock = make_clock(settings)
 
     if knowledge_base is None:
@@ -134,6 +151,7 @@ def build_dependencies(
     return Dependencies(
         assistant=LLMAssistant(chat_model, build_sql_tools(repository, clock)),
         admin_agent=build_admin_agent(settings, chat_model, repository, clock),
+        recorder=build_recorder(settings, repository, clock),
         knowledge_base=knowledge_base,
         repository=repository,
         redactor=PiiRedactor.from_public_docs(settings.public_docs_dir),
@@ -141,6 +159,23 @@ def build_dependencies(
         top_k=settings.top_k,
         max_reservation_days=settings.max_reservation_days,
     )
+
+
+def build_sync(settings: Settings) -> tuple[CompiledStateGraph, ParkingRepository]:
+    """The graph of the scheduled run and the repository it works on.
+
+    Needs neither the vector store nor the documents.
+    """
+    connection = connect(settings.sqlite_path)
+    init_db(connection)
+    repository = ParkingRepository(connection)
+    clock = make_clock(settings)
+    graph = build_sync_graph(
+        build_admin_agent(settings, build_chat_model(settings), repository, clock),
+        build_recorder(settings, repository, clock),
+        repository,
+    )
+    return graph, repository
 
 
 def build_chatbot(settings: Settings) -> ChatBot:

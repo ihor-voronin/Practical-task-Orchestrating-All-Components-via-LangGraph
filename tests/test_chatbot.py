@@ -8,6 +8,8 @@ from parking_bot.chatbot import (
     build_admin_agent,
     build_chatbot,
     build_dependencies,
+    build_recorder,
+    build_sync,
     make_clock,
 )
 from parking_bot.config import Settings
@@ -103,7 +105,7 @@ def test_administrator_agent_is_built_for_the_rest_channel(offline_settings, rep
     agent = build_admin_agent(settings, admin_model, repo, datetime.now)
 
     assert isinstance(agent, AdminAgent)
-    assert agent._records is not None
+    assert build_recorder(settings, repo, datetime.now) is not None
 
 
 def test_records_server_without_a_key_is_reported(offline_settings, repo, admin_model):
@@ -112,7 +114,7 @@ def test_records_server_without_a_key_is_reported(offline_settings, repo, admin_
     )
 
     with pytest.raises(RuntimeError, match="PARKING_RECORDS_API_KEY"):
-        build_admin_agent(settings, admin_model, repo, datetime.now)
+        build_recorder(settings, repo, datetime.now)
 
 
 def test_records_can_be_switched_off(offline_settings, repo, admin_model):
@@ -120,7 +122,11 @@ def test_records_can_be_switched_off(offline_settings, repo, admin_model):
         update={"admin_channel": "rest", "admin_api_key": "secret", "records_channel": "off"}
     )
 
-    assert build_admin_agent(settings, admin_model, repo, datetime.now)._records is None
+    assert build_recorder(settings, repo, datetime.now) is None
+
+
+def test_no_recorder_without_the_administrator(offline_settings, repo):
+    assert build_recorder(offline_settings, repo, datetime.now) is None
 
 
 def test_rest_channel_without_a_key_is_reported(offline_settings, repo, admin_model):
@@ -137,4 +143,67 @@ def test_one_key_for_both_services_is_refused(offline_settings, repo, admin_mode
     )
 
     with pytest.raises(RuntimeError, match="must differ"):
-        build_admin_agent(settings, admin_model, repo, datetime.now)
+        build_recorder(settings, repo, datetime.now)
+
+
+def test_build_sync_works_without_the_vector_store(offline_settings):
+    settings = offline_settings.model_copy(
+        update={
+            "admin_channel": "rest",
+            "admin_api_key": "secret",
+            "records_api_key": "records-secret-0123456789",
+            "vector_backend": "milvus",
+            "milvus_uri": "http://127.0.0.1:1",
+        }
+    )
+
+    graph, repository = build_sync(settings)
+
+    assert {"administrator_approval", "data_recording"} <= set(graph.get_graph().nodes)
+    assert repository.list_pending() == []
+
+
+def test_build_sync_checks_the_keys(offline_settings):
+    settings = offline_settings.model_copy(
+        update={"admin_channel": "rest", "admin_api_key": "secret", "records_api_key": ""}
+    )
+
+    with pytest.raises(RuntimeError, match="PARKING_RECORDS_API_KEY"):
+        build_sync(settings)
+
+
+def test_failed_build_does_not_keep_the_database_open(offline_settings, monkeypatch, tmp_path):
+    import parking_bot.chatbot
+
+    def broken(settings, embeddings):
+        raise RuntimeError("collection is empty")
+
+    monkeypatch.setattr(parking_bot.chatbot, "build_knowledge_base", broken)
+    settings = offline_settings.model_copy(update={"sqlite_path": tmp_path / "parking.db"})
+
+    with pytest.raises(RuntimeError, match="collection is empty"):
+        build_dependencies(settings)
+
+    # on Windows an open connection would not let the file go
+    (tmp_path / "parking.db").unlink()
+
+
+def test_model_calls_are_cut_at_the_configured_timeout(offline_settings):
+    from parking_bot.assistant import build_chat_model
+
+    model = build_chat_model(offline_settings.model_copy(update={"model_timeout": 7}))
+
+    assert model.request_timeout == 7
+    assert model.max_retries == 2
+
+
+def test_embedding_calls_have_the_same_timeout(offline_settings):
+    from parking_bot.rag.embeddings import build_embeddings
+
+    settings = offline_settings.model_copy(
+        update={"embedding_provider": "openai", "model_timeout": 7}
+    )
+
+    embeddings = build_embeddings(settings)
+
+    assert embeddings.request_timeout == 7
