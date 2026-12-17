@@ -13,16 +13,10 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, Field
 
-from parking_bot.approval.application.ports import (
-    AdminChannel,
-    ChannelError,
-    RequestGoneError,
-    ReservationRecords,
-)
+from parking_bot.approval.application.ports import AdminChannel, ChannelError, RequestGoneError
 from parking_bot.approval.domain import ApprovalRequest
 from parking_bot.approval.domain.request import MAX_COMMENT
 from parking_bot.db import ParkingRepository, Reservation
-from parking_bot.records import RecordError, RecordsUnavailableError, ReservationRecord
 
 logger = logging.getLogger(__name__)
 
@@ -88,8 +82,6 @@ class ApprovalOutcome:
     comment: str = ""
     # True when this call moved the reservation out of pending
     changed: bool = False
-    # is it in the reservations file; None when there is nothing to write
-    recorded: bool | None = None
 
 
 class AdminAgent:
@@ -99,12 +91,10 @@ class AdminAgent:
         channel: AdminChannel,
         repository: ParkingRepository,
         clock: Callable[[], datetime] = datetime.now,
-        records: ReservationRecords | None = None,
     ) -> None:
         self._channel = channel
         self._repository = repository
         self._clock = clock
-        self._records = records
         self._writer = REQUEST_PROMPT | chat_model | StrOutputParser()
         self._reader = VERDICT_PROMPT | chat_model.bind_tools([AdminVerdict], tool_choice="any")
 
@@ -181,51 +171,9 @@ class AdminAgent:
             comment=comment,
             decided_at=decided_at or self._clock(),
         )
-        recorded = None
-        if approved:
-            recorded = self._record(self._repository.get_reservation(reservation.id))
         return ApprovalOutcome(
-            reservation.id, "confirmed" if approved else "rejected", comment, changed, recorded
+            reservation.id, "confirmed" if approved else "rejected", comment, changed
         )
-
-    def _record(self, reservation: Reservation | None) -> bool | None:
-        """Write a confirmed reservation to the file through the records server."""
-        if reservation is None:
-            return None
-        try:
-            return self._write(reservation)
-        except RecordsUnavailableError as error:
-            # the reservation stays confirmed, the write is tried again on the next sync
-            logger.warning("Reservation %s is not in the file yet: %s", reservation.id, error)
-            return False
-
-    def _write(self, reservation: Reservation) -> bool | None:
-        if self._records is None:
-            return None
-        if reservation.status != "confirmed" or not reservation.decided_at:
-            return None
-        if reservation.recorded_at:
-            return True
-        try:
-            self._records.record(
-                ReservationRecord(
-                    name=f"{reservation.first_name} {reservation.last_name}".strip(),
-                    car_number=reservation.car_number,
-                    start_at=reservation.start_at,
-                    end_at=reservation.end_at,
-                    approved_at=datetime.fromisoformat(reservation.decided_at),
-                )
-            )
-        except RecordsUnavailableError:
-            raise
-        except RecordError as error:
-            # the server answered and said no (a value the file cannot hold, a disk error)
-            logger.error(
-                "Reservation %s was refused by the records server: %s", reservation.id, error
-            )
-            return False
-        self._repository.mark_recorded(reservation.id, self._clock())
-        return True
 
     def sync(self, reservation_id: int) -> ApprovalOutcome | None:
         """Bring one reservation up to date with the administrator's answer.
@@ -238,10 +186,7 @@ class AdminAgent:
             return None
         if reservation.status != "pending":
             return ApprovalOutcome(
-                reservation.id,
-                reservation.status,
-                reservation.admin_comment or "",
-                recorded=self._record(reservation),
+                reservation.id, reservation.status, reservation.admin_comment or ""
             )
         if reservation.approval_request_id is None:
             # sending failed earlier; no model call on retries, they can be frequent.
@@ -266,9 +211,9 @@ class AdminAgent:
         if request.status == "replied" and request.admin_reply:
             try:
                 verdict = self.interpret_reply(request.admin_reply)
-            except Exception:
+            except Exception as error:
                 # model is down, the reply stays where it is and is read next time
-                logger.exception("Could not read the reply to request %s", request.id)
+                logger.warning("Could not read the reply to request %s: %s", request.id, error)
                 return ApprovalOutcome(reservation.id, "pending")
             if verdict.decision == "unclear":
                 self._channel.ask_clarification(request.id, CLARIFICATION, request.admin_reply)
@@ -284,10 +229,8 @@ class AdminAgent:
         return ApprovalOutcome(reservation.id, "pending")
 
     def sync_all(self) -> list[ApprovalOutcome]:
-        """Sync all pending reservations and retry the file writes that failed."""
+        """Sync all pending reservations."""
         outcomes = []
-        # read before the loop: a write that fails below is not tried twice
-        unrecorded = self._repository.list_unrecorded() if self._records else []
         for reservation in self._repository.list_pending():
             try:
                 outcome = self.sync(reservation.id)
@@ -299,19 +242,4 @@ class AdminAgent:
                 )
             if outcome:
                 outcomes.append(outcome)
-        reachable = True
-        for reservation in unrecorded:
-            recorded = False
-            if reachable:
-                try:
-                    recorded = self._write(reservation)
-                except RecordsUnavailableError as error:
-                    # no point in waiting for the same dead server once per reservation
-                    logger.warning("Records server: %s", error)
-                    reachable = False
-            outcomes.append(
-                ApprovalOutcome(
-                    reservation.id, "confirmed", reservation.admin_comment or "", recorded=recorded
-                )
-            )
         return outcomes

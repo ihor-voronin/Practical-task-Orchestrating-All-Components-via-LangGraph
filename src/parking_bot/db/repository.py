@@ -93,6 +93,9 @@ class ParkingRepository:
         self._conn = conn
         self._lock = threading.RLock()
 
+    def close(self) -> None:
+        self._conn.close()
+
     @_locked
     def get_working_hours(self) -> list[WorkingHours]:
         rows = self._conn.execute(
