@@ -130,17 +130,17 @@ def test_sync_approvals_needs_the_admin_channel(settings, capsys, monkeypatch):
 
 
 def test_sync_approvals_prints_what_changed(
-    admin_agent, admin_service, reservation, monkeypatch, capsys
+    admin_agent, admin_service, recorder, repo, reservation, monkeypatch, capsys
 ):
     from langchain_core.messages import AIMessage
 
-    import parking_bot.assistant
     import parking_bot.chatbot
+    from parking_bot.graph import build_sync_graph
 
     admin_agent._writer.steps[1].responses = [AIMessage("Please approve.")]
     admin_service.decide(admin_agent.submit(reservation), "approved", "Welcome")
-    monkeypatch.setattr(parking_bot.assistant, "build_chat_model", lambda settings: None)
-    monkeypatch.setattr(parking_bot.chatbot, "build_admin_agent", lambda *args: admin_agent)
+    graph = build_sync_graph(admin_agent, recorder, repo)
+    monkeypatch.setattr(parking_bot.chatbot, "build_sync", lambda settings: (graph, repo))
 
     assert cli.main(["sync-approvals"]) == 0
     assert "confirmed (Welcome), written to the file" in capsys.readouterr().out
@@ -178,18 +178,69 @@ def test_records_server_does_not_start_without_a_writable_file(settings, capsys,
 
 
 def test_sync_approvals_exits_1_while_a_write_is_missing(
-    admin_agent, admin_service, records, reservation, monkeypatch, capsys
+    admin_agent, admin_service, recorder, records, repo, reservation, monkeypatch, capsys
 ):
     from langchain_core.messages import AIMessage
 
-    import parking_bot.assistant
     import parking_bot.chatbot
+    from parking_bot.graph import build_sync_graph
 
     admin_agent._writer.steps[1].responses = [AIMessage("Please approve.")]
     admin_service.decide(admin_agent.submit(reservation), "approved", "")
     records.down = True
-    monkeypatch.setattr(parking_bot.assistant, "build_chat_model", lambda settings: None)
-    monkeypatch.setattr(parking_bot.chatbot, "build_admin_agent", lambda *args: admin_agent)
+    graph = build_sync_graph(admin_agent, recorder, repo)
+    monkeypatch.setattr(parking_bot.chatbot, "build_sync", lambda settings: (graph, repo))
 
     assert cli.main(["sync-approvals"]) == 1
     assert "not in the file yet" in capsys.readouterr().out
+
+
+def test_load_test_command_writes_the_report(settings, tmp_path, monkeypatch, capsys):
+    from datetime import datetime
+
+    import parking_bot.loadtest
+    from parking_bot.loadtest import LoadTestRun
+
+    calls = {}
+
+    def fake_run(settings, **kwargs):
+        calls.update(kwargs)
+        return LoadTestRun(datetime(2030, 5, 1), "stub", kwargs["users"], 5, 2)
+
+    monkeypatch.setattr(parking_bot.loadtest, "run_load_tests", fake_run)
+    output = tmp_path / "load.md"
+
+    assert cli.main(["load-test", "--users", "3", "-o", str(output)]) == 0
+    assert calls == {"users": 3, "requests": 200, "clients": 16, "real_model": False}
+    assert output.read_text(encoding="utf-8").startswith("# Load test report")
+    assert "Passed" in capsys.readouterr().out
+
+
+def test_sync_approvals_finishes_a_write_left_by_an_earlier_run(
+    admin_agent, admin_service, recorder, records, repo, reservation, monkeypatch, capsys
+):
+    from langchain_core.messages import AIMessage
+
+    import parking_bot.chatbot
+    from parking_bot.graph import build_sync_graph
+
+    admin_agent._writer.steps[1].responses = [AIMessage("Please approve.")]
+    admin_service.decide(admin_agent.submit(reservation), "approved", "Welcome")
+    graph = build_sync_graph(admin_agent, recorder, repo)
+    monkeypatch.setattr(parking_bot.chatbot, "build_sync", lambda settings: (graph, repo))
+    records.down = True
+    cli.main(["sync-approvals"])
+    records.down = False
+    capsys.readouterr()
+
+    assert cli.main(["sync-approvals"]) == 0
+    assert "reservation 1: confirmed (Welcome), written to the file" in capsys.readouterr().out
+    assert cli.main(["sync-approvals"]) == 0
+    assert "No pending reservations." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("option", ["--users", "--requests", "--clients"])
+def test_load_test_refuses_zero(option, capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["load-test", option, "0"])
+    assert "1 or more" in capsys.readouterr().err

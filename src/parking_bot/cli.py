@@ -162,29 +162,70 @@ def _cmd_admin(settings: Settings, args: argparse.Namespace) -> int:
 
 
 def _cmd_sync_approvals(settings: Settings, args: argparse.Namespace) -> int:
-    from parking_bot.assistant import build_chat_model
-    from parking_bot.chatbot import build_admin_agent, make_clock
-    from parking_bot.db import ParkingRepository, connect, init_db
+    from parking_bot.chatbot import build_sync
 
     if settings.admin_channel == "off":
         raise RuntimeError("PARKING_ADMIN_CHANNEL is off, there is nothing to sync.")
-    connection = connect(settings.sqlite_path)
-    init_db(connection)
-    agent = build_admin_agent(
-        settings, build_chat_model(settings), ParkingRepository(connection), make_clock(settings)
-    )
-    outcomes = agent.sync_all()
-    if not outcomes:
+    graph, repository = build_sync(settings)
+    state = graph.invoke({"outcomes": []})
+
+    file_note = dict.fromkeys(state.get("recorded", []), ", written to the file")
+    file_note.update(dict.fromkeys(state.get("not_recorded", []), ", not in the file yet"))
+    lines = {
+        outcome["reservation_id"]: (outcome["status"], outcome["comment"])
+        for outcome in state.get("outcomes", [])
+    }
+    for reservation_id in file_note:
+        if reservation_id not in lines:
+            # approved in an earlier run, only the write was left
+            lines[reservation_id] = (
+                "confirmed",
+                repository.get_reservation(reservation_id).admin_comment or "",
+            )
+    if not lines:
         print("No pending reservations.")
-    for outcome in outcomes:
-        comment = f" ({outcome.comment})" if outcome.comment else ""
-        file_note = {True: ", written to the file", False: ", not in the file yet"}
+    for reservation_id, (status, comment) in sorted(lines.items()):
+        note = f" ({comment})" if comment else ""
         print(
-            f"reservation {outcome.reservation_id}: {outcome.status}{comment}"
-            f"{file_note.get(outcome.recorded, '')}"
+            f"reservation {reservation_id}: {status.replace('_', ' ')}{note}"
+            f"{file_note.get(reservation_id, '')}"
         )
     # exit 1 while a write is missing
-    return 1 if any(outcome.recorded is False for outcome in outcomes) else 0
+    return 1 if state.get("not_recorded") else 0
+
+
+def _cmd_load_test(settings: Settings, args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from parking_bot.loadtest import run_load_tests
+    from parking_bot.loadtest.report import render_report
+
+    run = run_load_tests(
+        settings,
+        users=args.users,
+        requests=args.requests,
+        clients=args.clients,
+        real_model=args.real_model,
+    )
+    output = Path(args.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(render_report(run), encoding="utf-8", newline="\n")
+    for step in run.steps:
+        print(
+            f"{step.component}: {step.step}: {step.requests} requests, {step.errors} errors, "
+            f"{step.throughput:.1f}/s, p95 {step.latency.p95 * 1000:.0f} ms"
+        )
+    for check in run.checks:
+        if not check.ok:
+            print(f"FAILED: {check.name}: expected {check.expected}, got {check.actual}")
+    print(f"{'Passed' if run.passed else 'Failed'}. Report written to {output}")
+    return 0 if run.passed else 1
+
+
+def _positive(value: str) -> int:
+    if not value.isdigit() or int(value) < 1:
+        raise argparse.ArgumentTypeError("must be a whole number, 1 or more")
+    return int(value)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -200,6 +241,32 @@ def build_parser() -> argparse.ArgumentParser:
     evaluate = commands.add_parser("evaluate", help="run the evaluation and write the report")
     evaluate.add_argument("--skip-llm", action="store_true", help="retrieval and guardrails only")
     evaluate.add_argument("-o", "--output", default="docs/evaluation-report.md")
+
+    load = commands.add_parser(
+        "load-test",
+        help="run the load tests of every component and of the whole pipeline, write the report",
+    )
+    load.add_argument(
+        "--users",
+        type=_positive,
+        default=8,
+        help="customers chatting at once (default 8, at most the number of standard spaces)",
+    )
+    load.add_argument(
+        "--requests", type=_positive, default=200, help="requests per service step (default 200)"
+    )
+    load.add_argument(
+        "--clients", type=_positive, default=16, help="parallel clients of a service (default 16)"
+    )
+    load.add_argument(
+        "--real-model",
+        action="store_true",
+        help="run the pipeline a second time through the configured model "
+        "(needs the API key and the indexed documents)",
+    )
+    load.add_argument(
+        "-o", "--output", default="docs/load-test-report.md", help="where to write the report"
+    )
 
     api = commands.add_parser("admin-api", help="run the REST service for the administrator")
     api.add_argument("--host", default="127.0.0.1")
@@ -236,6 +303,7 @@ COMMANDS = {
     "ingest": _cmd_ingest,
     "chat": _cmd_chat,
     "evaluate": _cmd_evaluate,
+    "load-test": _cmd_load_test,
     "admin-api": _cmd_admin_api,
     "records-server": _cmd_records_server,
     "admin": _cmd_admin,
