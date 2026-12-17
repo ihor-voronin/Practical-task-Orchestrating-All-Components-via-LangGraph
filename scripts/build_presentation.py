@@ -261,7 +261,7 @@ def architecture_slide(deck: Deck) -> None:
         BLUE,
     )
     guard_out = deck.box(
-        slide, "output_guard", "Presidio + spaCy", Inches(9.0), y, Inches(1.7), h, RED_BG, RED
+        slide, "respond", "Presidio + spaCy", Inches(9.0), y, Inches(1.7), h, RED_BG, RED
     )
     reply = deck.box(slide, "Reply", "PII masked", Inches(11.2), y, Inches(1.5), h, AMBER_BG, AMBER)
 
@@ -337,6 +337,259 @@ def screenshot_slide(deck: Deck, title: str, subtitle: str, name: str, notes: li
     deck.bullets(slide, notes, Inches(9.2), Inches(1.8), Inches(3.7), Inches(5.2), size=15)
 
 
+def stage_four(deck: Deck) -> None:
+    slide = deck.slide("Stage 4: orchestration with LangGraph")
+    deck.table(
+        slide,
+        [
+            ["Task", "Solution"],
+            [
+                "Orchestrate all components with LangGraph",
+                "One graph per chat turn: user_interaction, administrator_approval, "
+                "data_recording, respond",
+            ],
+            [
+                "Chatbot, human-in-the-loop agent and MCP server work together",
+                "Each is called from its own node; the nodes pass data through the graph state",
+            ],
+            [
+                "Workflow logic for the whole pipeline",
+                "Conditional edges: a blocked message skips the administrator, "
+                "the file is touched only after an approval",
+            ],
+            [
+                "Test the whole workflow",
+                "Pipeline tests, end-to-end tests over real HTTP, load tests of every component",
+            ],
+        ],
+        MARGIN,
+        Inches(1.5),
+        WIDTH - 2 * MARGIN,
+        Inches(0.7),
+        15,
+        first_col=Inches(4.6),
+    )
+    deck.bullets(
+        slide,
+        [
+            "The administrator agent no longer writes the file: that is the data_recording node.",
+            "Also new: a deployment guide, a load test step in CI, a sync service in Compose.",
+        ],
+        MARGIN,
+        Inches(5.9),
+        WIDTH - 2 * MARGIN,
+        Inches(1.2),
+        size=16,
+    )
+
+    slide = deck.slide("One graph for the whole pipeline", "A chat turn goes as far as it has to")
+    y, h = Inches(2.1), Inches(1.25)
+    customer = deck.box(slide, "Customer", "chat", Inches(0.3), y, Inches(1.3), h, AMBER_BG, AMBER)
+    chat = deck.box(
+        slide,
+        "user_interaction",
+        "guard, router, RAG, reservation form",
+        Inches(2.0),
+        y,
+        Inches(2.7),
+        h,
+        WHITE,
+        BLUE,
+    )
+    approval = deck.box(
+        slide,
+        "administrator_approval",
+        "hand over, read the answer",
+        Inches(5.1),
+        y,
+        Inches(2.9),
+        h,
+        WHITE,
+        BLUE,
+    )
+    recording = deck.box(
+        slide,
+        "data_recording",
+        "MCP tool call",
+        Inches(8.4),
+        y,
+        Inches(2.1),
+        h,
+        WHITE,
+        BLUE,
+    )
+    respond = deck.box(
+        slide, "respond", "news, masking", Inches(10.9), y, Inches(2.0), h, RED_BG, RED
+    )
+    for start, end in ((customer, chat), (chat, approval), (approval, recording)):
+        deck.arrow(slide, right(start), left(end))
+    deck.arrow(slide, right(recording), left(respond))
+
+    low_y, low_h = Inches(4.5), Inches(1.0)
+    sync = deck.box(
+        slide,
+        "sync-approvals",
+        "scheduled, no customer",
+        Inches(2.0),
+        low_y,
+        Inches(2.7),
+        low_h,
+        AMBER_BG,
+        AMBER,
+    )
+    admin = deck.box(
+        slide,
+        "Admin service",
+        "REST, the administrator decides",
+        Inches(5.1),
+        low_y,
+        Inches(2.9),
+        low_h,
+        GREEN_BG,
+        GREEN,
+    )
+    records = deck.box(
+        slide,
+        "MCP records server",
+        "one line per reservation",
+        Inches(8.4),
+        low_y,
+        Inches(2.1),
+        low_h,
+        GREEN_BG,
+        GREEN,
+    )
+    deck.arrow(slide, bottom(approval), top(admin), dashed=True)
+    deck.arrow(slide, bottom(recording), top(records), dashed=True)
+    deck.arrow(slide, top(sync, Inches(1.0)), bottom(approval, -Inches(1.2)), dashed=True)
+    deck.bullets(
+        slide,
+        [
+            "Blocked message: user_interaction goes straight to respond.",
+            "No new approval: administrator_approval goes straight to respond.",
+            "sync-approvals runs administrator_approval and data_recording for everything "
+            "that waits, as a second small graph.",
+        ],
+        MARGIN,
+        Inches(5.8),
+        WIDTH - 2 * MARGIN,
+        Inches(1.4),
+        size=15,
+    )
+
+    slide = deck.slide("When a step fails", "Each step is stored before the next one starts")
+    deck.table(
+        slide,
+        [
+            ["What fails", "The customer sees", "What happens next"],
+            [
+                "Admin service, when the reservation is handed over",
+                "the number, and that the administrator is not reachable",
+                "sent on a later turn or by the sync",
+            ],
+            [
+                "Admin service, when asking for news",
+                "the last known status, marked as possibly outdated",
+                "asked again on the next turn",
+            ],
+            [
+                "The model, reading a free-text answer",
+                "still waiting",
+                "the answer stays at the admin service and is read next time",
+            ],
+            [
+                "Records server",
+                "confirmed all the same",
+                "the next status question or sync writes the line",
+            ],
+        ],
+        MARGIN,
+        Inches(1.6),
+        WIDTH - 2 * MARGIN,
+        Inches(0.8),
+        15,
+        first_col=Inches(4.2),
+    )
+    deck.bullets(
+        slide,
+        [
+            "A chat turn and the sync may meet on one reservation: the decision is applied "
+            "once, the line is written once.",
+            "The graph does not pause for the administrator: the customer keeps chatting in "
+            "the same thread, so the waiting is kept in the database.",
+        ],
+        MARGIN,
+        Inches(5.8),
+        WIDTH - 2 * MARGIN,
+        Inches(1.4),
+        size=15,
+    )
+
+    load = parse_report(DOCS / "load-test-report.md")
+    timings = load["Timings"][0]
+    keep = [0, 1, 2, 3, 4, 6, 7]
+    # the repeated write and the greeting add nothing on a slide
+    rows = [
+        [row[i] for i in keep]
+        for row in timings
+        if row[1] not in ("the same call again", "greeting")
+    ]
+    rows[0] = ["Component", "Step", "Clients", "Requests", "Errors", "p50 ms", "p95 ms"]
+    slide = deck.slide("Load test", "parking-bot load-test, everything on one machine")
+    deck.table(
+        slide,
+        rows,
+        MARGIN,
+        Inches(1.5),
+        WIDTH - 2 * MARGIN,
+        Inches(0.3),
+        10,
+        first_col=Inches(2.6),
+    )
+    checks = load["Checks after the load"][0][1:]
+    passed = sum(row[3] == "ok" for row in checks)
+    deck.text(
+        slide,
+        f"{passed} of {len(checks)} checks passed after the load"
+        + (
+            ": every request reached the administrator, every approved reservation is in "
+            "the file exactly once."
+            if passed == len(checks)
+            else "."
+        ),
+        MARGIN,
+        Inches(6.75),
+        WIDTH - 2 * MARGIN,
+        Inches(0.5),
+        14,
+        GREY,
+    )
+
+    # taken after the stage is finished; the deck builds without them
+    for name, title, subtitle, notes in [
+        (
+            "11-pipeline.png",
+            "The whole pipeline in one session",
+            "booking, approval, status, the file",
+            [
+                "The customer books, the administrator approves.",
+                "The status question applies the approval and writes the line.",
+            ],
+        ),
+        (
+            "12-load-test.png",
+            "Load test run",
+            "parking-bot load-test",
+            [
+                "Every component under parallel requests.",
+                "The checks at the end count what reached the file.",
+            ],
+        ),
+    ]:
+        if (SHOTS / name).exists():
+            screenshot_slide(deck, title, subtitle, name, notes)
+
+
 def stage_three(deck: Deck) -> None:
     slide = deck.slide("Stage 3: MCP server for confirmed reservations")
     deck.table(
@@ -349,7 +602,7 @@ def stage_three(deck: Deck) -> None:
             ],
             [
                 "Write the reservation once the administrator approves",
-                "The administrator agent calls the tool right after it stores the approval",
+                "The tool is called right after the approval is stored (data_recording node)",
             ],
             [
                 "Name | Car Number | Reservation Period | Approval Time",
@@ -368,7 +621,7 @@ def stage_three(deck: Deck) -> None:
     deck.bullets(
         slide,
         [
-            "The agent calls the tool from code. The model could skip the call or change a "
+            "The tool is called from code. The model could skip the call or change a "
             "plate, so it is not asked to.",
         ],
         MARGIN,
@@ -384,11 +637,11 @@ def stage_three(deck: Deck) -> None:
         [
             ["Step", "Who", "What happens"],
             ["1", "Administrator", "approves the request in the admin service"],
-            ["2", "Administrator agent", "stores confirmed and the approval time in parking.db"],
-            ["3", "Administrator agent", "calls record_reservation on the records server (MCP)"],
+            ["2", "administrator_approval", "stores confirmed and the approval time in parking.db"],
+            ["3", "data_recording", "calls record_reservation on the records server (MCP)"],
             ["4", "Records server", "checks the key, the Host header, the size and the values"],
             ["5", "Records server", "appends the line under a lock and fsyncs it"],
-            ["6", "Administrator agent", "marks the reservation as written (recorded_at)"],
+            ["6", "data_recording", "marks the reservation as written (recorded_at)"],
         ],
         MARGIN,
         Inches(1.5),
@@ -482,7 +735,7 @@ def stage_two(deck: Deck, report: dict) -> None:
             ],
             [
                 "Escalate after the details are collected",
-                "Graph nodes escalate, status and approval_updates",
+                "Graph nodes administrator_approval and status",
             ],
             ["Extras", "tests for every new module, admin service in Compose and CI"],
         ],
@@ -625,7 +878,7 @@ def build() -> Path:
     )
     deck.text(
         slide,
-        "Stage 3: MCP server for confirmed reservations (continues Stages 1 and 2)",
+        "Stage 4: all components in one LangGraph pipeline (continues Stages 1-3)",
         MARGIN,
         Inches(3.4),
         Inches(12),
@@ -644,6 +897,7 @@ def build() -> Path:
         RGBColor(0xC9, 0xD6, 0xE3),
     )
 
+    stage_four(deck)
     stage_three(deck)
     stage_two(deck, report)
 
@@ -916,7 +1170,7 @@ def build() -> Path:
         "04-tests.png",
         [
             "At least two tests per module; no network or API key needed.",
-            "GitHub Actions: ruff, unit tests on Python 3.11-3.13, image build with a smoke test of the admin service.",
+            "GitHub Actions: ruff, unit tests on Python 3.11-3.13, image build with smoke tests of both services, a short load test.",
             "A separate job starts Milvus from docker-compose and runs the vector store tests and an evaluation smoke run.",
         ],
     )
@@ -933,7 +1187,7 @@ def build() -> Path:
             "Evaluation sets are small and hand-written; guardrail and retrieval scores are in-sample.",
             "The records server has one key and plain HTTP; outside one machine it needs TLS.",
             "The reservations file only grows; a later cancellation is not removed from it.",
-            "Next: full LangGraph orchestration of the three parts.",
+            "Load figures come from one machine; they show that nothing is lost, not how much load the system can take.",
         ],
         MARGIN,
         Inches(1.6),
@@ -947,7 +1201,7 @@ def build() -> Path:
     props.author = props.last_modified_by = "Ihor Voronin"
     props.comments = ""
     props.created = props.modified = datetime.now()
-    deck.prs.core_properties.title = "Parking Reservation Chatbot - Stage 3"
+    deck.prs.core_properties.title = "Parking Reservation Chatbot - Stage 4"
     deck.prs.save(output)
     return output
 
