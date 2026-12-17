@@ -93,16 +93,48 @@ def test_no_administrator_agent_when_the_channel_is_off(offline_settings):
 
 def test_administrator_agent_is_built_for_the_rest_channel(offline_settings, repo, admin_model):
     settings = offline_settings.model_copy(
-        update={"admin_channel": "rest", "admin_api_key": "secret"}
+        update={
+            "admin_channel": "rest",
+            "admin_api_key": "secret",
+            "records_api_key": "records-secret-0123456789",
+        }
     )
 
     agent = build_admin_agent(settings, admin_model, repo, datetime.now)
 
     assert isinstance(agent, AdminAgent)
+    assert agent._records is not None
+
+
+def test_records_server_without_a_key_is_reported(offline_settings, repo, admin_model):
+    settings = offline_settings.model_copy(
+        update={"admin_channel": "rest", "admin_api_key": "secret", "records_api_key": ""}
+    )
+
+    with pytest.raises(RuntimeError, match="PARKING_RECORDS_API_KEY"):
+        build_admin_agent(settings, admin_model, repo, datetime.now)
+
+
+def test_records_can_be_switched_off(offline_settings, repo, admin_model):
+    settings = offline_settings.model_copy(
+        update={"admin_channel": "rest", "admin_api_key": "secret", "records_channel": "off"}
+    )
+
+    assert build_admin_agent(settings, admin_model, repo, datetime.now)._records is None
 
 
 def test_rest_channel_without_a_key_is_reported(offline_settings, repo, admin_model):
     settings = offline_settings.model_copy(update={"admin_channel": "rest", "admin_api_key": ""})
 
     with pytest.raises(RuntimeError, match="PARKING_ADMIN_API_KEY"):
+        build_admin_agent(settings, admin_model, repo, datetime.now)
+
+
+def test_one_key_for_both_services_is_refused(offline_settings, repo, admin_model):
+    key = "one-key-for-everything-0123"
+    settings = offline_settings.model_copy(
+        update={"admin_channel": "rest", "admin_api_key": key, "records_api_key": key}
+    )
+
+    with pytest.raises(RuntimeError, match="must differ"):
         build_admin_agent(settings, admin_model, repo, datetime.now)

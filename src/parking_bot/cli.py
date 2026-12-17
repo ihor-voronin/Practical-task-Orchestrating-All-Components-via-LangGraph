@@ -88,8 +88,30 @@ def _cmd_admin_api(settings: Settings, args: argparse.Namespace) -> int:
     from parking_bot.approval.infrastructure import SqliteRequestRepository, connect, create_app
 
     repository = SqliteRequestRepository(connect(settings.admin_db_path))
-    app = create_app(repository, settings.admin_api_key)
+    from parking_bot.chatbot import make_clock
+
+    # same clock as the chatbot, the approval time ends up next to the reservation period
+    app = create_app(repository, settings.admin_api_key, make_clock(settings))
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
+def _cmd_records_server(settings: Settings, args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from parking_bot.records import ReservationFile
+    from parking_bot.records.mcp_server import create_app
+
+    store = ReservationFile(settings.records_file)
+    app = create_app(store, settings.records_api_key, settings.records_hosts)
+    try:
+        store.check_writable()
+    except OSError as error:
+        raise RuntimeError(f"Cannot write {settings.records_file}: {error}") from error
+    # a client that hangs up in the middle of a request is not worth a traceback
+    logging.getLogger("mcp.server.streamable_http").setLevel(logging.CRITICAL)
+    # no proxy in front, ignore X-Forwarded-For
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning", proxy_headers=False)
     return 0
 
 
@@ -156,8 +178,13 @@ def _cmd_sync_approvals(settings: Settings, args: argparse.Namespace) -> int:
         print("No pending reservations.")
     for outcome in outcomes:
         comment = f" ({outcome.comment})" if outcome.comment else ""
-        print(f"reservation {outcome.reservation_id}: {outcome.status}{comment}")
-    return 0
+        file_note = {True: ", written to the file", False: ", not in the file yet"}
+        print(
+            f"reservation {outcome.reservation_id}: {outcome.status}{comment}"
+            f"{file_note.get(outcome.recorded, '')}"
+        )
+    # exit 1 while a write is missing
+    return 1 if any(outcome.recorded is False for outcome in outcomes) else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -178,6 +205,12 @@ def build_parser() -> argparse.ArgumentParser:
     api.add_argument("--host", default="127.0.0.1")
     api.add_argument("--port", type=int, default=8000)
 
+    records = commands.add_parser(
+        "records-server", help="run the MCP server that writes confirmed reservations to a file"
+    )
+    records.add_argument("--host", default="127.0.0.1")
+    records.add_argument("--port", type=int, default=8001)
+
     admin = commands.add_parser("admin", help="administrator: review reservation requests")
     actions = admin.add_subparsers(dest="action", required=True)
     listing = actions.add_parser("list", help="show pending requests")
@@ -191,7 +224,8 @@ def build_parser() -> argparse.ArgumentParser:
     reply.add_argument("message")
 
     commands.add_parser(
-        "sync-approvals", help="apply the administrator's answers to pending reservations"
+        "sync-approvals",
+        help="apply the administrator's answers, write the approved reservations to the file",
     )
 
     return parser
@@ -203,6 +237,7 @@ COMMANDS = {
     "chat": _cmd_chat,
     "evaluate": _cmd_evaluate,
     "admin-api": _cmd_admin_api,
+    "records-server": _cmd_records_server,
     "admin": _cmd_admin,
     "sync-approvals": _cmd_sync_approvals,
 }

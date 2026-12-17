@@ -50,8 +50,20 @@ class Settings(BaseSettings):
     admin_api_key: str = ""
     admin_db_path: Path = Path("var/admin.db")
 
+    # "off" keeps confirmed reservations in the database only
+    records_channel: Literal["mcp", "off"] = "mcp"
+    records_mcp_url: str = "http://localhost:8001/mcp"
+    records_api_key: str = ""
+    records_file: Path = Path("var/confirmed_reservations.txt")
+    # Host headers the records server answers to, comma separated
+    records_allowed_hosts: str = "localhost:*,127.0.0.1:*"
+
     timezone: str = "Europe/Kyiv"
     max_reservation_days: int = 30
+
+    @property
+    def records_hosts(self) -> list[str]:
+        return [host.strip() for host in self.records_allowed_hosts.split(",") if host.strip()]
 
     @property
     def tz(self) -> ZoneInfo:

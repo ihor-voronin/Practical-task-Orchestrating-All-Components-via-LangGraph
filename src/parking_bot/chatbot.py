@@ -19,6 +19,7 @@ from parking_bot.graph import Dependencies, build_graph
 from parking_bot.graph.nodes import TECHNICAL_ERROR
 from parking_bot.guardrails import PiiRedactor
 from parking_bot.rag import KnowledgeBase, build_embeddings, build_knowledge_base, ingest
+from parking_bot.records.mcp_client import McpRecordsClient
 from parking_bot.tools import build_sql_tools
 
 logger = logging.getLogger(__name__)
@@ -90,7 +91,20 @@ def build_admin_agent(settings: Settings, chat_model, repository, clock) -> Admi
             "or set PARKING_ADMIN_CHANNEL=off to run without the administrator."
         )
     channel = RestAdminChannel(settings.admin_api_url, settings.admin_api_key)
-    return AdminAgent(chat_model, channel, repository, clock)
+    records = None
+    if settings.records_channel == "mcp":
+        if not settings.records_api_key:
+            raise RuntimeError(
+                "PARKING_RECORDS_API_KEY is not set. Add it to the .env file "
+                "or set PARKING_RECORDS_CHANNEL=off to keep reservations in the database only."
+            )
+        if settings.records_api_key == settings.admin_api_key:
+            raise RuntimeError(
+                "PARKING_RECORDS_API_KEY must differ from PARKING_ADMIN_API_KEY: "
+                "the administrator's key should not open the reservations file."
+            )
+        records = McpRecordsClient(settings.records_mcp_url, settings.records_api_key)
+    return AdminAgent(chat_model, channel, repository, clock, records)
 
 
 def build_dependencies(

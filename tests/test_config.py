@@ -41,3 +41,23 @@ def test_approval_defaults_and_overrides(monkeypatch):
     monkeypatch.setenv("PARKING_ADMIN_API_KEY", "secret")
     overridden = Settings(_env_file=None)
     assert (overridden.admin_channel, overridden.admin_api_key) == ("off", "secret")
+
+
+def test_records_defaults_and_overrides(monkeypatch):
+    defaults = Settings(_env_file=None)
+    assert (defaults.records_channel, defaults.records_mcp_url) == (
+        "mcp",
+        "http://localhost:8001/mcp",
+    )
+    assert defaults.records_file.name == "confirmed_reservations.txt"
+
+    monkeypatch.setenv("PARKING_RECORDS_CHANNEL", "off")
+    monkeypatch.setenv("PARKING_RECORDS_FILE", "elsewhere/list.txt")
+    overridden = Settings(_env_file=None)
+    assert (overridden.records_channel, overridden.records_file.name) == ("off", "list.txt")
+
+
+def test_allowed_hosts_are_split_on_commas():
+    settings = Settings(_env_file=None, records_allowed_hosts="records:8001, localhost:*,")
+
+    assert settings.records_hosts == ["records:8001", "localhost:*"]

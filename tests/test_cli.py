@@ -13,6 +13,8 @@ def settings(tmp_path, monkeypatch):
         embedding_provider="fake",
         admin_api_key="test-key",
         admin_db_path=tmp_path / "admin.db",
+        records_api_key="records-test-key-0123456789",
+        records_file=tmp_path / "confirmed.txt",
     )
     monkeypatch.setattr(cli, "get_settings", lambda: settings)
     return settings
@@ -127,7 +129,9 @@ def test_sync_approvals_needs_the_admin_channel(settings, capsys, monkeypatch):
     assert "nothing to sync" in capsys.readouterr().err
 
 
-def test_sync_approvals_prints_what_changed(admin_agent, admin_service, reservation, monkeypatch):
+def test_sync_approvals_prints_what_changed(
+    admin_agent, admin_service, reservation, monkeypatch, capsys
+):
     from langchain_core.messages import AIMessage
 
     import parking_bot.assistant
@@ -139,3 +143,53 @@ def test_sync_approvals_prints_what_changed(admin_agent, admin_service, reservat
     monkeypatch.setattr(parking_bot.chatbot, "build_admin_agent", lambda *args: admin_agent)
 
     assert cli.main(["sync-approvals"]) == 0
+    assert "confirmed (Welcome), written to the file" in capsys.readouterr().out
+
+
+def test_records_server_command_starts_the_mcp_server(settings, monkeypatch):
+    started = {}
+
+    def fake_run(app, host, port, log_level, proxy_headers):
+        started.update(app=app, host=host, port=port)
+
+    monkeypatch.setattr("uvicorn.run", fake_run)
+
+    assert cli.main(["records-server", "--port", "8124"]) == 0
+
+    assert (started["host"], started["port"]) == ("127.0.0.1", 8124)
+    assert any(route.path == "/health" for route in started["app"].routes)
+
+
+def test_records_server_command_needs_a_key(settings, capsys, monkeypatch):
+    monkeypatch.setattr(
+        cli, "get_settings", lambda: settings.model_copy(update={"records_api_key": ""})
+    )
+
+    assert cli.main(["records-server"]) == 1
+    assert "PARKING_RECORDS_API_KEY" in capsys.readouterr().err
+
+
+def test_records_server_does_not_start_without_a_writable_file(settings, capsys, monkeypatch):
+    unusable = settings.model_copy(update={"records_file": settings.sqlite_path.parent})
+    monkeypatch.setattr(cli, "get_settings", lambda: unusable)
+
+    assert cli.main(["records-server"]) == 1
+    assert "Cannot write" in capsys.readouterr().err
+
+
+def test_sync_approvals_exits_1_while_a_write_is_missing(
+    admin_agent, admin_service, records, reservation, monkeypatch, capsys
+):
+    from langchain_core.messages import AIMessage
+
+    import parking_bot.assistant
+    import parking_bot.chatbot
+
+    admin_agent._writer.steps[1].responses = [AIMessage("Please approve.")]
+    admin_service.decide(admin_agent.submit(reservation), "approved", "")
+    records.down = True
+    monkeypatch.setattr(parking_bot.assistant, "build_chat_model", lambda settings: None)
+    monkeypatch.setattr(parking_bot.chatbot, "build_admin_agent", lambda *args: admin_agent)
+
+    assert cli.main(["sync-approvals"]) == 1
+    assert "not in the file yet" in capsys.readouterr().out
