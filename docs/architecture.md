@@ -108,6 +108,40 @@ the request is sent on the user's next message or by `parking-bot sync-approvals
 the same request twice returns the first one. A request left over from an older
 `parking.db` under the same reservation number is replaced.
 
+## Records of confirmed reservations (Stage 3)
+
+![Records flow](records-flow.svg)
+
+Once a reservation is approved it is written to a text file, one line each:
+`Name | Car Number | Reservation Period | Approval Time`. The file belongs to a separate
+process, the records server, and the only way to it is an MCP tool.
+
+- `records/domain.py`: `ReservationRecord` builds the line and refuses values that would
+  break it (`|`, control characters, too long); line breaks become spaces.
+- `records/file_store.py`: `ReservationFile` appends under a lock, flushes and fsyncs, and
+  skips a line that is already there.
+- `records/mcp_server.py`: an `MCPServer` from the official SDK with the
+  `record_reservation` tool, mounted in a FastAPI app. Streamable HTTP, stateless, JSON
+  answers. A small ASGI middleware checks the bearer key and counts wrong ones.
+- `records/mcp_client.py`: `McpRecordsClient`, the MCP client. The administrator agent
+  sees it through the `ReservationRecords` port.
+
+Why the agent calls the tool from code and does not hand it to the model: the write has to
+happen for every approval, exactly once, with the stored values. The model could skip the
+call or change a plate, so the code makes it. The model still does what it did in Stage 2:
+it words the request and reads the administrator's answer.
+
+Order of operations: the decision goes to `parking.db` (`status`, and `decided_at` taken
+from the admin service), then the tool is called, then `recorded_at` is set. A failure
+between the steps leaves a confirmed reservation without `recorded_at`; `sync` and
+`sync_all` pick it up later. Because the server skips an identical line, repeating the call
+after a lost answer is harmless.
+
+The access rules are listed in the README. The key is checked by a small middleware in
+front of the MCP app, so a request without it never reaches the SDK. The right key is
+checked first and wrong keys are counted after. The SDK refuses a `Host` header outside
+the allow-list (a web page calling a DNS name that points at localhost).
+
 ## Data protection
 
 Three layers, each effective on its own:

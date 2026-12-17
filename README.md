@@ -1,19 +1,68 @@
-# Parking Reservation Chatbot with Administrator Approval
+# Parking Reservation Chatbot with Administrator Approval and an MCP Records Server
 
-[![CI](https://github.com/ihor-voronin/Practical-task-Implementation-of-Human-in-the-Loop-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/ihor-voronin/Practical-task-Implementation-of-Human-in-the-Loop-Agent/actions/workflows/ci.yml)
+[![CI](https://github.com/ihor-voronin/Practical-task-Process-confirmed-reservation-by-using-MCP-server/actions/workflows/ci.yml/badge.svg)](https://github.com/ihor-voronin/Practical-task-Process-confirmed-reservation-by-using-MCP-server/actions/workflows/ci.yml)
 
 A chatbot for the (fictional) CityPark Central car park. It answers questions about the car
 park, collects the details needed to reserve a space and then asks a human administrator to
-approve or refuse the reservation. Built with **LangChain** and **LangGraph** on a
+approve or refuse the reservation. An approved reservation is written to a text file by a
+small **MCP server**. Built with **LangChain** and **LangGraph** on a
 **Retrieval-Augmented Generation** architecture, with **Milvus** as the vector database and
 **SQLite** for data that changes often.
 
-This repository covers **Stage 2: human-in-the-loop agent**. It continues the Stage 1
-project (RAG system and chatbot), whose history is kept here.
+This repository covers **Stage 3: processing confirmed reservations with an MCP server**.
+It continues Stage 1 (RAG system and chatbot) and Stage 2 (human-in-the-loop agent), whose
+history is kept here.
 
-![Approval flow](docs/approval-flow.svg)
+![Records flow](docs/records-flow.svg)
+
+## Stage 3: MCP server for confirmed reservations
+
+| Task | How it is met | Code |
+| --- | --- | --- |
+| An MCP server that writes data to a file, in Python with FastAPI | `parking-bot records-server`: a FastAPI app that serves one MCP tool, `record_reservation`, over streamable HTTP (official `mcp` SDK) | [`records/mcp_server.py`](src/parking_bot/records/mcp_server.py) |
+| After the administrator approves, the reservation is written to a text file | The administrator agent calls the tool as an MCP client right after it stores the approval, with the time the administrator decided | [`approval/application/agent.py`](src/parking_bot/approval/application/agent.py), [`records/mcp_client.py`](src/parking_bot/records/mcp_client.py) |
+| Entry format `Name \| Car Number \| Reservation Period \| Approval Time` | One line per reservation, built and checked in one place | [`records/domain.py`](src/parking_bot/records/domain.py), [`records/file_store.py`](src/parking_bot/records/file_store.py) |
+| Secure, resistant to unauthorised access, reliable | See the two lists below | [`tests/test_records_mcp_server.py`](tests/test_records_mcp_server.py) |
+
+A line in the file:
+
+```text
+Olena Koval | AA1234BB | 2026-12-18 10:00 - 2026-12-18 18:00 | 2026-12-17 14:42
+```
+
+The line appears when the bot picks up the decision: on the customer's next message or on
+`parking-bot sync-approvals`.
+
+Access:
+
+- Every call to `/mcp` needs `Authorization: Bearer <key>`. The key has at least 16
+  characters, is compared in constant time and must not be the admin service's key. After
+  ten wrong keys in a minute an address only gets `429`; the right key is always let in,
+  so bad requests cannot lock the chatbot out.
+- The only tool appends one checked line to one file set on the server. A client cannot
+  choose the path and cannot read the file back.
+- A `|` or a control character in a value is refused and line breaks become spaces, so a
+  name cannot forge a second entry. Requests over 16 KB or with an unknown `Host` header
+  are refused.
+- In Compose the server gets only its own key, runs as a non-root user on a read-only file
+  system and its port is published on `127.0.0.1` only.
+
+Reliability:
+
+- The approval is stored in `parking.db` first. If the records server does not answer, the
+  reservation stays confirmed without `recorded_at`; `parking-bot sync-approvals` or the
+  next status question repeats the write.
+- Writing the same reservation twice adds one line, so a repeat after a lost answer is safe.
+- Each line is flushed and fsynced under a lock; a line cut off by a crash does not swallow
+  the next one.
+- The client gives up on a server that does not answer within five seconds.
+  `sync-approvals` then skips the older writes it was going to repeat, and it exits with 1
+  while a write is missing.
+- The server does not start if it cannot open the file for writing.
 
 ## Stage 2: administrator in the loop
+
+![Approval flow](docs/approval-flow.svg)
 
 | Task | How it is met | Code |
 | --- | --- | --- |
@@ -59,8 +108,8 @@ Notes:
 | Guardrails against exposing sensitive data | Three independent layers: input rules, a retrieval filter on document sensitivity, and output redaction with Presidio and a pre-trained spaCy NER model | [`guardrails/`](src/parking_bot/guardrails) |
 | Evaluation (latency, Recall@K, Precision) | `parking-bot evaluate` measures retrieval quality, each protection layer, answer accuracy, latency percentiles and a small load test, and writes a report | [`evaluation/`](src/parking_bot/evaluation), [report](docs/evaluation-report.md) |
 | Automated tests | pytest, at least two tests for every module, no network or API key needed | [`tests/`](tests) |
-| CI/CD | GitHub Actions: lint, unit tests on three Python versions, Milvus integration tests, image build with a smoke test of the admin service; a release workflow publishes the image | [`ci.yml`](.github/workflows/ci.yml), [`release.yml`](.github/workflows/release.yml) |
-| Infrastructure as code | The whole stack (Milvus, the admin service and the chatbot) is described in Compose and a Dockerfile | [`docker-compose.yml`](docker-compose.yml), [`Dockerfile`](Dockerfile) |
+| CI/CD | GitHub Actions: lint, unit tests on three Python versions, Milvus integration tests, image build with smoke tests of the admin service and the records server; a release workflow publishes the image | [`ci.yml`](.github/workflows/ci.yml), [`release.yml`](.github/workflows/release.yml) |
+| Infrastructure as code | The whole stack (Milvus, the admin service, the records server and the chatbot) is described in Compose and a Dockerfile | [`docker-compose.yml`](docker-compose.yml), [`Dockerfile`](Dockerfile) |
 | Presentation | Slides with screenshots of live sessions | [`docs/presentation.pptx`](docs/presentation.pptx) |
 
 More detail on the design is in [docs/architecture.md](docs/architecture.md).
@@ -101,8 +150,8 @@ How to read these numbers:
 Requirements: Python 3.11 or newer, Docker (for Milvus) and an OpenAI API key.
 
 ```bash
-git clone https://github.com/ihor-voronin/Practical-task-Implementation-of-Human-in-the-Loop-Agent.git
-cd Practical-task-Implementation-of-Human-in-the-Loop-Agent
+git clone https://github.com/ihor-voronin/Practical-task-Process-confirmed-reservation-by-using-MCP-server.git
+cd Practical-task-Process-confirmed-reservation-by-using-MCP-server
 
 python -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
@@ -110,25 +159,35 @@ source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 python -m spacy download en_core_web_md
 
-cp .env.example .env                 # then set OPENAI_API_KEY and PARKING_ADMIN_API_KEY
+cp .env.example .env                 # then set OPENAI_API_KEY and the two service keys
 
 docker compose up -d --wait          # start Milvus
 parking-bot init-db                  # create the SQLite database with reference data
 parking-bot ingest                   # split the documents and index them in Milvus
 ```
 
+The two service keys are `PARKING_ADMIN_API_KEY` (any non-empty string) and
+`PARKING_RECORDS_API_KEY` (at least 16 characters, for example from
+`python -c "import secrets; print(secrets.token_urlsafe(32))"`). They must differ.
+
 ### Running everything in Docker
 
-No local Python needed, only Docker and a `.env` file with the key:
+No local Python needed, only Docker and a `.env` file with the keys:
 
 ```bash
-cp .env.example .env                              # set OPENAI_API_KEY and PARKING_ADMIN_API_KEY
+cp .env.example .env                              # set OPENAI_API_KEY and the two service keys
 docker compose up -d --wait                       # Milvus
-docker compose --profile bot up -d admin-api      # the service for the administrator
+docker compose --profile bot up -d admin-api records   # admin service and records server
 docker compose run --rm bot ingest                # index the documents
 docker compose run --rm bot                       # chat
 docker compose run --rm bot admin list            # the administrator
+docker compose run --rm bot admin approve 1
+docker compose run --rm bot sync-approvals        # writes the approved one to the file
+docker compose exec records cat /app/var/confirmed_reservations.txt
 ```
+
+The Docker run needs the records key even with `PARKING_RECORDS_CHANNEL=off`, because the
+bot waits for the records container.
 
 ### Running without Docker or without an API key
 
@@ -142,14 +201,16 @@ docker compose run --rm bot admin list            # the administrator
 
 ```bash
 parking-bot admin-api       # terminal 1: the service the administrator works with (port 8000)
-parking-bot chat            # terminal 2: talk to the bot
+parking-bot records-server  # terminal 2: MCP server that writes the reservations file (port 8001)
+parking-bot chat            # terminal 3: talk to the bot
 parking-bot chat -v         # also show intent, retrieved chunks, redactions and latency
 
 # the administrator, in another terminal
 parking-bot admin list                         # requests waiting for a decision
 parking-bot admin approve 1 -c "Welcome"       # or: refuse 1 -c "Level closed"
 parking-bot admin reply 1 "sure, no problem"   # free text, the agent works out the decision
-parking-bot sync-approvals                     # apply the answers to all pending reservations
+parking-bot sync-approvals                     # apply the answers, write the approved ones to the file
+cat var/confirmed_reservations.txt             # Windows: type var\confirmed_reservations.txt
 
 parking-bot evaluate        # run the evaluation and rewrite docs/evaluation-report.md
 parking-bot evaluate --skip-llm   # retrieval and guardrails only, no chat model
@@ -171,7 +232,7 @@ You: tomorrow from 10 am until 6 pm
 Bot: Please check your reservation:
      - Name: Olena Koval
      - Car number: AA1234BB
-     - Period: Thursday, 17 December 2026 10:00 to Thursday, 17 December 2026 18:00
+     - Period: Friday, 18 December 2026 10:00 to Friday, 18 December 2026 18:00
      - Space type: standard
      Shall I submit it? (yes / no)
 You: yes
@@ -184,6 +245,9 @@ Bot: Thank you, Olena! Your reservation request no. 1 ... has been registered wi
 You: Is my reservation confirmed?
 Bot: Reservation no. 1 (car AA1234BB, ...) is confirmed. Your space is L1-S01. Note from
      the administrator: Use the Riverside entrance
+
+    (administrator)  $ cat var/confirmed_reservations.txt
+    Olena Koval | AA1234BB | 2026-12-18 10:00 - 2026-12-18 18:00 | 2026-12-17 14:42
 
 You: What is the manager's phone number?
 Bot: Sorry, I can't help with that. I can only share public information about the car park ...
@@ -213,6 +277,11 @@ Settings are read from environment variables or a `.env` file (see [`.env.exampl
 | `PARKING_ADMIN_API_URL` | `http://localhost:8000` | Where the admin service is |
 | `PARKING_ADMIN_API_KEY` | - | Shared secret of the chatbot, the admin service and the admin CLI |
 | `PARKING_ADMIN_DB_PATH` | `var/admin.db` | SQLite file of the admin service |
+| `PARKING_RECORDS_CHANNEL` | `mcp` | `mcp`, or `off` to keep confirmed reservations in the database only |
+| `PARKING_RECORDS_MCP_URL` | `http://localhost:8001/mcp` | MCP endpoint of the records server |
+| `PARKING_RECORDS_API_KEY` | - | Secret of the chatbot and the records server, at least 16 characters |
+| `PARKING_RECORDS_FILE` | `var/confirmed_reservations.txt` | The file the records server writes |
+| `PARKING_RECORDS_ALLOWED_HOSTS` | `localhost:*,127.0.0.1:*` | `Host` headers the records server answers to |
 
 ### Admin service API
 
@@ -228,6 +297,27 @@ Every route except `/health` needs the `X-API-Key` header. Interactive documenta
 | `POST /requests/{id}/reply` | administrator | answer in free text |
 | `POST /requests/{id}/clarify` | agent | return an answer it could not read |
 
+### Records server (MCP)
+
+`POST /mcp` speaks MCP over streamable HTTP (stateless, JSON answers) and needs the bearer
+key; `GET /health` is open. The server has one tool:
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `record_reservation` | `name`, `car_number`, `period_start`, `period_end`, `approved_at` (ISO date and time) | `recorded`, or `already recorded` when the line is there |
+
+Any MCP client can call it, for example with the SDK:
+
+```python
+from mcp import Client
+from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+
+async with create_mcp_http_client(headers={"Authorization": f"Bearer {key}"}) as http:
+    transport = streamable_http_client("http://localhost:8001/mcp", http_client=http)
+    async with Client(transport) as client:
+        await client.call_tool("record_reservation", {...})
+```
+
 ## Project structure
 
 ```text
@@ -240,6 +330,7 @@ Every route except `/health` needs the `X-API-Key` header. Interactive documenta
 │   ├── architecture.md    design notes
 │   ├── architecture.svg   diagram of the chatbot
 │   ├── approval-flow.svg  diagram of the approval flow
+│   ├── records-flow.svg   diagram of the write to the reservations file
 │   ├── evaluation-report.md
 │   ├── presentation.pptx
 │   └── screenshots/
@@ -255,6 +346,11 @@ Every route except `/health` needs the `X-API-Key` header. Interactive documenta
 │   │   ├── domain/            the approval request and its rules
 │   │   ├── application/       the administrator agent and its ports
 │   │   └── infrastructure/    SQLite store, REST API, HTTP client
+│   ├── records/           file of confirmed reservations
+│   │   ├── domain.py          one record and its line format
+│   │   ├── file_store.py      the text file
+│   │   ├── mcp_server.py      MCP server (FastAPI) with the record_reservation tool
+│   │   └── mcp_client.py      MCP client used by the administrator agent
 │   ├── graph/             LangGraph state, nodes and wiring
 │   ├── chatbot.py         component wiring and the ChatBot facade
 │   ├── evaluation/        metrics, runs and report rendering
@@ -262,7 +358,7 @@ Every route except `/health` needs the `X-API-Key` header. Interactive documenta
 ├── tests/                 pytest suite
 ├── scripts/               helper scripts for the documentation artefacts
 ├── Dockerfile             image of the chatbot
-├── docker-compose.yml     Milvus, the admin service and the chatbot
+├── docker-compose.yml     Milvus, the admin service, the records server and the chatbot
 └── .github/workflows/     CI and release
 ```
 
@@ -278,13 +374,15 @@ MILVUS_TEST_URI=http://localhost:19530 pytest -m milvus
 
 The language model is replaced by scripted fakes in the tests, so the suite is deterministic
 and free to run. The admin service runs in-process in the tests, so the path from the chat
-to the administrator and back is covered without opening a port.
+to the administrator and back is covered without opening a port. The records server is
+tested in-process too, and a few tests start it on a local port to check the key over real
+HTTP.
 
 ## CI/CD
 
 | Workflow | When | What it does |
 | --- | --- | --- |
-| [`ci.yml`](.github/workflows/ci.yml) | every push and pull request | ruff, unit tests on Python 3.11-3.13, vector store tests and an evaluation smoke run against Milvus from `docker-compose.yml`, build of the image and a smoke test of the admin service started from it |
+| [`ci.yml`](.github/workflows/ci.yml) | every push and pull request | ruff, unit tests on Python 3.11-3.13, vector store tests and an evaluation smoke run against Milvus from `docker-compose.yml`, build of the image, a smoke test of the admin service started from it and a call to the records server with and without the key |
 | [`release.yml`](.github/workflows/release.yml) | a `v*` tag or a manual start | builds the image and pushes it to the GitHub Container Registry |
 
 The evaluation smoke run uses fake embeddings and no language model, so CI needs no secrets.
@@ -304,6 +402,17 @@ keep them out of the answers.
 
 ## Limitations and next steps
 
+- The records server has one key and no key rotation, and it speaks plain HTTP: outside
+  one machine or a Compose network it needs TLS in front of it.
+- Wrong keys are counted per address and in memory, so the count starts again after a
+  restart and clients behind one proxy share it.
+- Times in the file are local (`PARKING_TIMEZONE`) and carry no zone. The approval time is
+  taken from the admin service, which has to run with the same `PARKING_TIMEZONE`.
+- The records server is meant to run as one process: the lock that keeps lines apart does
+  not work across several workers.
+- The file only grows. A reservation cancelled after approval is not removed from it.
+- A record the server refuses (a value the file cannot hold) is tried again on every sync
+  until someone fixes the reservation by hand.
 - The admin service has one shared API key and no user accounts; anyone with the key is
   the administrator.
 - The bot learns about a decision when it asks (on the next message or on
