@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     )
     chat_model: str = "gpt-4o-mini"
     temperature: float = 0.0
+    # a call to the model usually takes 1-4 s; one that hangs is cut here and repeated
+    model_timeout: float = 12.0
 
     embedding_provider: Literal["openai", "fastembed", "fake"] = "openai"
     embedding_model: str = "text-embedding-3-small"

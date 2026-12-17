@@ -192,6 +192,6 @@ def build_chat_model(settings: Settings) -> BaseChatModel:
         model=settings.chat_model,
         temperature=settings.temperature,
         api_key=settings.openai_api_key,
-        timeout=30,
+        timeout=settings.model_timeout,
         max_retries=2,
     )

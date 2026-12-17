@@ -35,7 +35,12 @@ def build_embeddings(settings: Settings) -> Embeddings:
                 "OPENAI_API_KEY is not set. Add it to .env or switch to local embeddings "
                 "with PARKING_EMBEDDING_PROVIDER=fastembed."
             )
-        return OpenAIEmbeddings(model=settings.embedding_model, api_key=settings.openai_api_key)
+        return OpenAIEmbeddings(
+            model=settings.embedding_model,
+            api_key=settings.openai_api_key,
+            timeout=settings.model_timeout,
+            max_retries=2,
+        )
     if provider == "fastembed":
         model = settings.embedding_model
         if model.startswith("text-embedding"):  # still the OpenAI default
