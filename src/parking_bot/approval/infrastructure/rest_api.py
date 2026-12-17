@@ -24,7 +24,11 @@ from parking_bot.approval.infrastructure.sqlite_store import SqliteRequestReposi
 RequestId = Annotated[int, Path(gt=0, lt=2**63)]
 
 
-def create_app(repository: SqliteRequestRepository, api_key: str) -> FastAPI:
+def create_app(
+    repository: SqliteRequestRepository,
+    api_key: str,
+    clock: Callable[[], datetime] = datetime.now,
+) -> FastAPI:
     if not api_key:
         raise RuntimeError("The admin API needs a key. Set PARKING_ADMIN_API_KEY.")
 
@@ -78,7 +82,7 @@ def create_app(repository: SqliteRequestRepository, api_key: str) -> FastAPI:
         return change(
             request_id,
             lambda request: request.decide(
-                body.decision, body.comment, body.decided_by, datetime.now().replace(microsecond=0)
+                body.decision, body.comment, body.decided_by, clock().replace(microsecond=0)
             ),
         )
 

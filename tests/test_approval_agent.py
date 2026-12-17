@@ -1,7 +1,9 @@
+from datetime import datetime
+
 import httpx
 from langchain_core.messages import AIMessage
 
-from conftest import ADMIN_KEY, NOW, verdict
+from conftest import ADMIN_KEY, APPROVED_AT, NOW, verdict
 from parking_bot.approval import AdminAgent
 from parking_bot.approval.application.agent import CLARIFICATION
 from parking_bot.approval.infrastructure import RestAdminChannel
@@ -218,3 +220,163 @@ def test_decision_made_before_the_bot_knew_the_request_id(
 
     assert (outcome.status, outcome.comment) == ("confirmed", "Welcome")
     assert len(channel.list_requests()) == 1
+
+
+def approve(admin_agent, admin_model, channel, reservation):
+    admin_model.responses = [AIMessage("Please approve.")]
+    channel.decide(admin_agent.submit(reservation), "approved", "See you")
+    return admin_agent.sync(reservation.id)
+
+
+def test_approved_reservation_is_written_to_the_file(
+    admin_agent, admin_model, channel, repo, records, reservation
+):
+    outcome = approve(admin_agent, admin_model, channel, reservation)
+
+    assert outcome.recorded is True
+    assert [r.line() for r in records.records] == [
+        "Olena Koval | AA1234BB | 2030-05-06 10:00 - 2030-05-06 18:00 | 2030-05-01 14:42"
+    ]
+    assert repo.get_reservation(reservation.id).recorded_at == "2030-05-01T12:00"
+
+
+def test_refused_reservation_is_not_written(
+    admin_agent, admin_model, channel, records, reservation
+):
+    admin_model.responses = [AIMessage("Please approve.")]
+    channel.decide(admin_agent.submit(reservation), "refused", "Full")
+
+    outcome = admin_agent.sync(reservation.id)
+
+    assert (outcome.status, outcome.recorded) == ("rejected", None)
+    assert records.records == []
+
+
+def test_approval_holds_when_the_records_server_is_down(
+    admin_agent, admin_model, channel, repo, records, reservation
+):
+    records.down = True
+
+    outcome = approve(admin_agent, admin_model, channel, reservation)
+
+    assert (outcome.status, outcome.recorded) == ("confirmed", False)
+    stored = repo.get_reservation(reservation.id)
+    assert (stored.status, stored.recorded_at) == ("confirmed", None)
+
+
+def test_failed_write_is_repeated_on_the_next_sync(
+    admin_agent, admin_model, channel, repo, records, reservation
+):
+    records.down = True
+    approve(admin_agent, admin_model, channel, reservation)
+    records.down = False
+
+    outcomes = admin_agent.sync_all()
+
+    assert [(o.reservation_id, o.status, o.recorded) for o in outcomes] == [
+        (reservation.id, "confirmed", True)
+    ]
+    assert len(records.records) == 1
+    assert repo.list_unrecorded() == []
+
+
+def test_status_check_also_repeats_the_write(
+    admin_agent, admin_model, channel, records, reservation
+):
+    records.down = True
+    approve(admin_agent, admin_model, channel, reservation)
+    records.down = False
+
+    outcome = admin_agent.sync(reservation.id)
+
+    assert (outcome.changed, outcome.recorded) == (False, True)
+    assert len(records.records) == 1
+
+
+def test_written_reservation_is_not_sent_again(
+    admin_agent, admin_model, channel, records, reservation
+):
+    approve(admin_agent, admin_model, channel, reservation)
+    records.records.clear()
+
+    admin_agent.sync(reservation.id)
+    admin_agent.sync_all()
+
+    assert records.records == []
+
+
+def test_agent_without_a_records_server_only_updates_the_database(
+    admin_model, channel, repo, reservation
+):
+    agent = AdminAgent(admin_model, channel, repo, lambda: NOW)
+
+    outcome = approve(agent, admin_model, channel, reservation)
+
+    assert (outcome.status, outcome.recorded) == ("confirmed", None)
+    assert agent.sync_all() == []
+
+
+def test_approval_time_is_the_administrators_not_the_time_of_the_sync(
+    admin_model, channel, repo, records, reservation
+):
+    later = datetime(2030, 5, 3, 15, 0)
+    agent = AdminAgent(admin_model, channel, repo, lambda: later, records)
+    admin_model.responses = [AIMessage("Please approve.")]
+    channel.decide(agent.submit(reservation), "approved", "")
+
+    agent.sync(reservation.id)
+
+    assert records.records[0].approved_at == APPROVED_AT
+
+
+def test_value_the_file_cannot_hold_is_reported_not_raised(
+    admin_agent, admin_model, channel, repo, records, reservation, conn
+):
+    approve(admin_agent, admin_model, channel, reservation)
+    records.records.clear()
+    conn.execute("UPDATE reservations SET recorded_at = NULL, last_name = 'Ko|val'")
+
+    outcomes = admin_agent.sync_all()
+
+    assert [o.recorded for o in outcomes] == [False]
+    assert records.records == []
+
+
+def test_free_text_approval_also_keeps_the_administrators_time(
+    admin_model, channel, repo, records, reservation
+):
+    later = datetime(2031, 1, 1, 9, 0)
+    agent = AdminAgent(admin_model, channel, repo, lambda: later, records)
+    admin_model.responses = [AIMessage("Please approve."), verdict("approved")]
+    channel.reply(agent.submit(reservation), "sure, let her park")
+
+    agent.sync(reservation.id)
+
+    assert records.records[0].approved_at == APPROVED_AT
+
+
+def test_sync_all_stops_calling_a_records_server_that_is_down(
+    admin_agent, admin_model, channel, repo, records
+):
+    for plate in ("AA1111AA", "AA2222AA", "AA3333AA"):
+        booked = repo.create_reservation(
+            first_name="Olena",
+            last_name="Koval",
+            car_number=plate,
+            start_at=datetime(2030, 5, 6, 10, 0),
+            end_at=datetime(2030, 5, 6, 18, 0),
+            created_at=NOW,
+        )
+        admin_model.responses = [AIMessage("Please approve.")]
+        channel.decide(admin_agent.submit(booked), "approved", "")
+    admin_agent.sync_all()
+    attempts = []
+    repo._conn.execute("UPDATE reservations SET recorded_at = NULL")
+    records.down = True
+    original = records.record
+    records.record = lambda record: attempts.append(record) or original(record)
+
+    outcomes = admin_agent.sync_all()
+
+    assert [o.recorded for o in outcomes] == [False, False, False]
+    assert len(attempts) == 1

@@ -53,11 +53,14 @@ class Reservation:
     approval_request_id: int | None = None
     admin_comment: str | None = None
     created_at: str = ""
+    decided_at: str | None = None
+    recorded_at: str | None = None
 
 
 _RESERVATION_SELECT = (
     "SELECT r.id, r.first_name, r.last_name, r.car_number, s.label AS space_label, "
-    "r.start_at, r.end_at, r.status, r.approval_request_id, r.admin_comment, r.created_at "
+    "r.start_at, r.end_at, r.status, r.approval_request_id, r.admin_comment, r.created_at, "
+    "r.decided_at, r.recorded_at "
     "FROM reservations AS r JOIN parking_spaces AS s ON s.id = r.space_id "
 )
 
@@ -284,3 +287,19 @@ class ParkingRepository:
             ),
         )
         return cursor.rowcount == 1
+
+    @_locked
+    def list_unrecorded(self) -> list[Reservation]:
+        """Confirmed by the administrator but not yet in the reservations file."""
+        rows = self._conn.execute(
+            _RESERVATION_SELECT + "WHERE r.status = 'confirmed' AND r.decided_at IS NOT NULL "
+            "AND r.recorded_at IS NULL ORDER BY r.id"
+        ).fetchall()
+        return [_reservation(row) for row in rows]
+
+    @_locked
+    def mark_recorded(self, reservation_id: int, recorded_at: datetime) -> None:
+        self._conn.execute(
+            "UPDATE reservations SET recorded_at = ? WHERE id = ?",
+            (_iso(recorded_at), reservation_id),
+        )

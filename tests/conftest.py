@@ -23,9 +23,12 @@ from parking_bot.db import ParkingRepository, connect, init_db
 from parking_bot.graph import Dependencies
 from parking_bot.guardrails import PiiRedactor
 from parking_bot.rag import build_knowledge_base, ingest
+from parking_bot.records import RecordsUnavailableError, ReservationRecord
 from parking_bot.reservation import ReservationExtraction
 
 NOW = datetime(2030, 5, 1, 12, 0)  # a Wednesday
+# what the admin service's clock shows in the tests
+APPROVED_AT = datetime(2030, 5, 1, 14, 42)
 
 
 class KeywordEmbeddings(Embeddings):
@@ -161,6 +164,7 @@ def deps(assistant, knowledge_base, repo, redactor) -> Dependencies:
 
 
 ADMIN_KEY = "test-key"
+RECORDS_KEY = "records-test-key-0123456789"
 
 
 def verdict(decision: str, reason: str = "") -> AIMessage:
@@ -183,7 +187,7 @@ def admin_repo() -> SqliteRequestRepository:
 @pytest.fixture
 def admin_client(admin_repo) -> TestClient:
     """The admin API served in-process."""
-    return TestClient(create_app(admin_repo, ADMIN_KEY))
+    return TestClient(create_app(admin_repo, ADMIN_KEY, lambda: APPROVED_AT))
 
 
 @pytest.fixture
@@ -196,9 +200,30 @@ def admin_model() -> ScriptedChatModel:
     return ScriptedChatModel(responses=[])
 
 
+class FakeRecords:
+    """Stands in for the records server."""
+
+    def __init__(self) -> None:
+        self.records: list[ReservationRecord] = []
+        self.down = False
+
+    def record(self, record: ReservationRecord) -> bool:
+        if self.down:
+            raise RecordsUnavailableError("records server is down")
+        if record in self.records:
+            return False
+        self.records.append(record)
+        return True
+
+
 @pytest.fixture
-def admin_agent(admin_model, channel, repo) -> AdminAgent:
-    return AdminAgent(admin_model, channel, repo, lambda: NOW)
+def records() -> FakeRecords:
+    return FakeRecords()
+
+
+@pytest.fixture
+def admin_agent(admin_model, channel, repo, records) -> AdminAgent:
+    return AdminAgent(admin_model, channel, repo, lambda: NOW, records)
 
 
 @pytest.fixture

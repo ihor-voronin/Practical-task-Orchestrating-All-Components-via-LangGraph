@@ -2,6 +2,7 @@ from datetime import datetime
 
 import pytest
 
+from conftest import NOW
 from parking_bot.db import DuplicateReservationError, NoSpaceAvailableError
 
 START = datetime(2030, 5, 6, 10, 0)
@@ -126,3 +127,22 @@ def test_list_pending_skips_decided_reservations(repo, reservation):
 
 def test_space_type_of(repo):
     assert repo.space_type_of("L1-E01") == "ev"
+
+
+def test_confirmed_reservation_waits_for_the_file_until_marked(repo, reservation):
+    assert repo.list_unrecorded() == []
+    repo.decide(reservation.id, approved=True, decided_at=NOW)
+
+    assert [r.id for r in repo.list_unrecorded()] == [reservation.id]
+    assert repo.get_reservation(reservation.id).decided_at == "2030-05-01T12:00"
+
+    repo.mark_recorded(reservation.id, NOW)
+
+    assert repo.list_unrecorded() == []
+    assert repo.get_reservation(reservation.id).recorded_at == "2030-05-01T12:00"
+
+
+def test_rejected_reservation_is_never_listed_for_the_file(repo, reservation):
+    repo.decide(reservation.id, approved=False, decided_at=NOW)
+
+    assert repo.list_unrecorded() == []

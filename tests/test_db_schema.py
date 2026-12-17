@@ -64,6 +64,6 @@ def test_old_database_gets_the_approval_columns():
     init_db(connection, seed=False)
 
     columns = {row["name"] for row in connection.execute("PRAGMA table_info(reservations)")}
-    assert {"approval_request_id", "admin_comment", "decided_at"} <= columns
+    assert {"approval_request_id", "admin_comment", "decided_at", "recorded_at"} <= columns
     assert connection.execute("SELECT COUNT(*) FROM reservations").fetchone()[0] == 1
     connection.close()

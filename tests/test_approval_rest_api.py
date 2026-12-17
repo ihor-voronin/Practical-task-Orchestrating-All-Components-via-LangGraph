@@ -106,3 +106,18 @@ def test_huge_ids_are_refused_not_crashed(admin_client):
 
     assert created.status_code == 422
     assert admin_client.get(f"/requests/{huge}", headers=AUTH).status_code == 422
+
+
+def test_decision_time_comes_from_the_clock_the_service_was_given(admin_repo):
+    from datetime import datetime
+
+    from fastapi.testclient import TestClient
+
+    client = TestClient(create_app(admin_repo, ADMIN_KEY, lambda: datetime(2030, 5, 1, 14, 42, 7)))
+    created = client.post("/requests", json=NEW, headers=AUTH).json()["id"]
+
+    decided = client.post(
+        f"/requests/{created}/decision", json={"decision": "approved"}, headers=AUTH
+    ).json()
+
+    assert decided["decided_at"] == "2030-05-01T14:42:07"

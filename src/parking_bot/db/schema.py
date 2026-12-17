@@ -99,6 +99,8 @@ _RESERVATION_COLUMNS = [
     ("approval_request_id", "INTEGER"),
     ("admin_comment", "TEXT"),
     ("decided_at", "TEXT"),
+    # when the confirmed reservation was written to the reservations file
+    ("recorded_at", "TEXT"),
 ]
 
 
