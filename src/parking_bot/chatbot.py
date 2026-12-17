@@ -36,6 +36,8 @@ class ChatTurn:
     reservation_id: int | None = None
     latency_s: float = 0.0
     error: bool = False
+    # top-level nodes of the graph the turn went through
+    nodes: list[str] = field(default_factory=list)
 
 
 class ChatBot:
@@ -50,11 +52,13 @@ class ChatBot:
 
     def ask(self, message: str, thread_id: str = "default") -> ChatTurn:
         started = time.perf_counter()
+        config = {"configurable": {"thread_id": thread_id}}
         try:
-            state = self._graph.invoke(
-                {"messages": [HumanMessage(message)]},
-                config={"configurable": {"thread_id": thread_id}},
+            steps = self._graph.stream(
+                {"messages": [HumanMessage(message)]}, config=config, stream_mode="updates"
             )
+            nodes = [name for step in steps for name in step]
+            state = self._graph.get_state(config).values
         except Exception:
             # model timeout, rate limit, vector store down... the chat must survive it
             logger.exception("Turn failed")
@@ -73,6 +77,7 @@ class ChatBot:
             redactions=list(state.get("redactions") or []),
             reservation_id=state.get("reservation_id"),
             latency_s=time.perf_counter() - started,
+            nodes=nodes,
         )
 
 

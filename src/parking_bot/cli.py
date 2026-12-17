@@ -55,6 +55,8 @@ def _cmd_chat(settings: Settings, args: argparse.Namespace) -> int:
             if turn.redactions:
                 details.append(f"redacted={','.join(turn.redactions)}")
             print(f"     [{' | '.join(details)}]")
+            details = [f"path={' > '.join(turn.nodes)}"]
+            print(f"     [{' | '.join(details)}]")
         print()
     return 0
 
@@ -236,7 +238,12 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("ingest", help="split the documents and index them in the vector store")
 
     chat = commands.add_parser("chat", help="talk to the chatbot in the terminal")
-    chat.add_argument("-v", "--verbose", action="store_true", help="show intent, chunks, latency")
+    chat.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="show intent, chunks, latency and the graph nodes of the turn",
+    )
 
     evaluate = commands.add_parser("evaluate", help="run the evaluation and write the report")
     evaluate.add_argument("--skip-llm", action="store_true", help="retrieval and guardrails only")

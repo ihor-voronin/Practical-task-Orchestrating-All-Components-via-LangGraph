@@ -311,6 +311,19 @@ def test_final_answer_is_not_called_outdated_when_the_admin_service_is_down(
     assert "outdated" in bot.ask(f"what is the status of reservation {second}", "t").answer
 
 
+def test_turn_reports_the_nodes_it_went_through(bot, assistant, admin_model, channel):
+    book(bot, assistant, admin_model)
+    channel.decide(channel.list_requests()[0].id, "approved")
+
+    assert bot.ask(STATUS, "t").nodes == [
+        "user_interaction",
+        "administrator_approval",
+        "data_recording",
+        "respond",
+    ]
+    assert bot.ask("hello", "t").nodes == ["user_interaction", "administrator_approval", "respond"]
+
+
 # the scheduled run: the same two nodes without a user
 
 
